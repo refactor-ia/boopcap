@@ -19,7 +19,7 @@ use xcap::{
 
 use crate::{
     background::{MAIN, show_main},
-    capture::{BUSY, Capture, Captures, HIDE_DELAY, ensure_permission, store},
+    capture::{BUSY, Captures, HIDE_DELAY, ensure_permission, finish, needs_notice, store},
 };
 
 /// Si una página no carga, tampoco atiende Escape: pasado este tiempo se abandona la selección.
@@ -28,6 +28,9 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// Si la app sale del Dock enseguida de haber vuelto, macOS puede dejar íconos repetidos.
 /// tao y Electron esperan lo mismo.
 const DOCK_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Un arrastre menor en ambos sentidos es un clic con temblor. En unidades de la página.
+const MIN_DRAG: f64 = 4.0;
 
 const LABEL_PREFIX: &str = "zone-";
 
@@ -74,9 +77,9 @@ struct Rect {
     height: u32,
 }
 
-/// Devuelve `None` si la persona canceló.
+/// Devuelve el aviso para mostrar, o `None` si la persona canceló.
 #[tauri::command(async)]
-pub fn capture_zone(app: AppHandle, captures: State<Captures>) -> Result<Option<Capture>, String> {
+pub fn capture_zone(app: AppHandle, captures: State<Captures>) -> Result<Option<String>, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     capture(&app)
 }
@@ -93,7 +96,7 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-fn capture(app: &AppHandle) -> Result<Option<Capture>, String> {
+fn capture(app: &AppHandle) -> Result<Option<String>, String> {
     if let Err(error) = ensure_permission() {
         let _ = show_main(app);
         return Err(error);
@@ -114,17 +117,18 @@ fn capture(app: &AppHandle) -> Result<Option<Capture>, String> {
     leave_other_spaces(app, &zone);
 
     let restored = restores_window(was_visible, image.is_err());
-    let shown = if restored { show_main(app) } else { Ok(()) };
-    let capture = image.and_then(|image| image.map(|image| store(app, &image)).transpose());
-    if !restored && restores_window(was_visible, capture.is_err()) {
-        let _ = show_main(app);
+    let mut shown = if restored { show_main(app) } else { Ok(()) };
+    let Some(image) = image? else {
+        return shown.map(|()| None).map_err(|e| e.to_string());
+    };
+    let saved = store(app, &image);
+    if !restored && needs_notice(&saved) {
+        shown = show_main(app);
     }
-    let capture = capture?;
-    shown.map_err(|e| e.to_string())?;
-    Ok(capture)
+    finish(saved, shown).map(Some)
 }
 
-/// Si estaba oculta, la ventana solo aparece para mostrar un error.
+/// Si estaba oculta, la ventana solo aparece si hay algo que avisar.
 fn restores_window(was_visible: bool, failed: bool) -> bool {
     was_visible || failed
 }
@@ -349,6 +353,12 @@ fn close_overlays(app: &AppHandle) {
 
 /// Usa la proporción entre la imagen y la página, así no depende de las unidades de cada sistema.
 fn to_pixels(selection: &Selection, image_width: u32, image_height: u32) -> Option<Rect> {
+    let too_short = |start: f64, end: f64| (end - start).abs() < MIN_DRAG;
+    if too_short(selection.start_x, selection.end_x)
+        && too_short(selection.start_y, selection.end_y)
+    {
+        return None;
+    }
     let edge = |value: f64, view: f64, pixels: u32| {
         ((value / view).clamp(0.0, 1.0) * f64::from(pixels)).round() as u32
     };
@@ -459,6 +469,22 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_str::<ZoneEvent>(json).unwrap(), event);
         }
+    }
+
+    #[test]
+    fn ignora_un_clic_con_temblor() {
+        for end in [(11.0, 21.0), (13.9, 16.1)] {
+            assert_eq!(to_pixels(&drag((10.0, 20.0), end), 2000, 1600), None);
+        }
+        // Una franja fina pero larga sí es una zona elegida.
+        assert_eq!(
+            to_pixels(&drag((10.0, 20.0), (300.0, 21.0)), 2000, 1600),
+            rect(20, 40, 580, 2)
+        );
+        assert_eq!(
+            to_pixels(&drag((10.0, 20.0), (14.0, 20.5)), 2000, 1600),
+            rect(20, 40, 8, 1)
+        );
     }
 
     #[test]
