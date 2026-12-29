@@ -29,9 +29,12 @@
       sources = await invoke<Sources>("list_sources");
     });
 
-  const capture = (command: "capture_monitor" | "capture_window", id: number) =>
+  const capture = (command: "capture_monitor" | "capture_window" | "capture_zone", id?: number) =>
     run(async () => {
-      const { path, copied } = await invoke<Capture>(command, { id });
+      const result = await invoke<Capture | null>(command, { id });
+      // Se canceló la selección de zona.
+      if (!result) return;
+      const { path, copied } = result;
       message = copied
         ? `Copiada al portapapeles y guardada en ${path}`
         : `Guardada en ${path}, pero no se pudo copiar al portapapeles.`;
@@ -48,6 +51,8 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
+
+  <button disabled={busy} onclick={() => capture("capture_zone")}>Capturar zona</button>
 
   <h2>Pantallas</h2>
   <ul>

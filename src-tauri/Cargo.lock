@@ -258,6 +258,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "chrono",
+ "objc2-app-kit",
  "objc2-core-graphics",
  "serde",
  "serde_json",
