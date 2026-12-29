@@ -3,12 +3,13 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, TryLockError},
     thread,
     time::Duration,
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
 use xcap::{
     Monitor, Window,
     image::{ImageFormat, RgbaImage},
@@ -16,6 +17,25 @@ use xcap::{
 
 /// Tiempo para que el sistema termine de ocultar la ventana de Boopcap.
 pub const HIDE_DELAY: Duration = Duration::from_millis(300);
+
+/// Se avisa solo a quien usa un botón: el atajo y el ícono no hacen nada si hay otra en curso.
+pub const BUSY: &str = "Ya hay una captura en curso.";
+
+/// Permite una sola captura por vez, venga de un botón, del atajo o del ícono.
+#[derive(Default)]
+pub struct Captures(Mutex<()>);
+
+impl Captures {
+    /// Devuelve `None` si hay otra en curso. El turno termina al soltar el valor.
+    pub fn start(&self) -> Option<MutexGuard<'_, ()>> {
+        match self.0.try_lock() {
+            Ok(turn) => Some(turn),
+            // Una captura que falló no tiene que bloquear las siguientes.
+            Err(TryLockError::Poisoned(turn)) => Some(turn.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Source {
@@ -29,7 +49,7 @@ pub struct Sources {
     windows: Vec<Source>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Capture {
     path: PathBuf,
     copied: bool,
@@ -73,7 +93,13 @@ fn window_source(window: &Window) -> Option<Source> {
 }
 
 #[tauri::command(async)]
-pub fn capture_monitor(app: AppHandle, webview: WebviewWindow, id: u32) -> Result<Capture, String> {
+pub fn capture_monitor(
+    app: AppHandle,
+    webview: WebviewWindow,
+    captures: State<Captures>,
+    id: u32,
+) -> Result<Capture, String> {
+    let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     webview.hide().map_err(|e| e.to_string())?;
     thread::sleep(HIDE_DELAY);
@@ -86,7 +112,12 @@ pub fn capture_monitor(app: AppHandle, webview: WebviewWindow, id: u32) -> Resul
 }
 
 #[tauri::command(async)]
-pub fn capture_window(app: AppHandle, id: u32) -> Result<Capture, String> {
+pub fn capture_window(
+    app: AppHandle,
+    captures: State<Captures>,
+    id: u32,
+) -> Result<Capture, String> {
+    let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     let window = Window::all()
         .map_err(|e| e.to_string())?
@@ -189,6 +220,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("boopcap-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn permite_una_sola_captura_por_vez() {
+        let captures = Captures::default();
+        let first = captures.start();
+        assert!(first.is_some());
+        assert!(captures.start().is_none());
+        // Rechazar otra no libera la que está en curso.
+        assert!(captures.start().is_none());
+        drop(first);
+        assert!(captures.start().is_some());
+    }
+
+    #[test]
+    fn una_captura_que_falla_no_bloquea_las_siguientes() {
+        let captures = Captures::default();
+        thread::scope(|scope| {
+            let failed = scope.spawn(|| {
+                let _turn = captures.start().unwrap();
+                panic!("falla a propósito");
+            });
+            assert!(failed.join().is_err());
+        });
+        assert!(captures.start().is_some());
     }
 
     #[test]
