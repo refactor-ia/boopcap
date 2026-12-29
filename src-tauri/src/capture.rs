@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
-    fs::{self, OpenOptions},
-    io::{self, BufWriter, Write},
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, TryLockError},
     thread,
@@ -14,6 +14,8 @@ use xcap::{
     Monitor, Window,
     image::{ImageFormat, RgbaImage},
 };
+
+use crate::background::show_main;
 
 /// Tiempo para que el sistema termine de ocultar la ventana de Boopcap.
 pub const HIDE_DELAY: Duration = Duration::from_millis(300);
@@ -49,8 +51,9 @@ pub struct Sources {
     windows: Vec<Source>,
 }
 
-#[derive(Clone, Serialize)]
-pub struct Capture {
+/// Captura que ya está en el disco, se haya podido copiar o no.
+#[derive(Debug, PartialEq)]
+pub struct Saved {
     path: PathBuf,
     copied: bool,
 }
@@ -98,7 +101,7 @@ pub fn capture_monitor(
     webview: WebviewWindow,
     captures: State<Captures>,
     id: u32,
-) -> Result<Capture, String> {
+) -> Result<String, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     webview.hide().map_err(|e| e.to_string())?;
@@ -106,9 +109,7 @@ pub fn capture_monitor(
     let image = monitor_image(id);
     // La ventana vuelve aunque la captura haya fallado.
     let shown = webview.show().and_then(|()| webview.set_focus());
-    let capture = store(&app, &image?)?;
-    shown.map_err(|e| e.to_string())?;
-    Ok(capture)
+    finish(store(&app, &image?), shown)
 }
 
 #[tauri::command(async)]
@@ -116,7 +117,7 @@ pub fn capture_window(
     app: AppHandle,
     captures: State<Captures>,
     id: u32,
-) -> Result<Capture, String> {
+) -> Result<String, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     let window = Window::all()
@@ -127,7 +128,14 @@ pub fn capture_window(
     let image = window
         .capture_image()
         .map_err(|e| format!("No se pudo capturar la ventana: {e}"))?;
-    store(&app, &image)
+    let saved = store(&app, &image);
+    // Si la cerraron mientras tanto, la ventana vuelve para mostrar el aviso.
+    let shown = if needs_notice(&saved) {
+        show_main(&app)
+    } else {
+        Ok(())
+    };
+    finish(saved, shown)
 }
 
 fn monitor_image(id: u32) -> Result<RgbaImage, String> {
@@ -140,26 +148,74 @@ fn monitor_image(id: u32) -> Result<RgbaImage, String> {
         .map_err(|e| format!("No se pudo capturar la pantalla: {e}"))
 }
 
-pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Capture, String> {
+pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
     let dir = app
         .path()
         .picture_dir()
-        .map_err(|e| format!("No se encontró la carpeta de imágenes: {e}"))?
-        .join("Boopcap");
+        .map(|pictures| pictures.join("Boopcap"))
+        .map_err(|e| format!("no se encontró la carpeta de imágenes: {e}"));
+    store_in(dir, image, |image| copy(image).is_ok())
+}
+
+fn store_in(
+    dir: Result<PathBuf, String>,
+    image: &RgbaImage,
+    copy: impl FnOnce(&RgbaImage) -> bool,
+) -> Result<Saved, String> {
     let name = chrono::Local::now()
         .format("Boopcap %Y-%m-%d %H.%M.%S")
         .to_string();
     let path =
-        save_png(&dir, &name, image).map_err(|e| format!("No se pudo guardar la captura: {e}"))?;
-    Ok(Capture {
-        path,
-        copied: copy(image).is_ok(),
-    })
+        dir.and_then(|dir| save_png(&dir, &name, image, write_file).map_err(|e| e.to_string()));
+    // Se copia aunque no se haya podido guardar. Con una imagen vacía, arboard puede cerrar la app.
+    let copied = !is_empty(image) && copy(image);
+    match path {
+        Ok(path) => Ok(Saved { path, copied }),
+        Err(e) => {
+            let clipboard = if copied {
+                "La imagen sí se copió al portapapeles."
+            } else {
+                "Tampoco se pudo copiar al portapapeles, que puede tener contenido anterior."
+            };
+            Err(format!("No se pudo guardar la captura: {e}. {clipboard}"))
+        }
+    }
+}
+
+fn is_empty(image: &RgbaImage) -> bool {
+    image.width() == 0 || image.height() == 0
+}
+
+/// Indica si hay algo que contar aunque Boopcap estuviera oculto.
+pub fn needs_notice(saved: &Result<Saved, String>) -> bool {
+    !matches!(saved, Ok(Saved { copied: true, .. }))
+}
+
+/// Arma el aviso para la página principal.
+pub fn finish(saved: Result<Saved, String>, shown: tauri::Result<()>) -> Result<String, String> {
+    let Saved { path, copied } = saved?;
+    let path = path.display();
+    let mut notice = if copied {
+        format!("Copiada al portapapeles y guardada en {path}")
+    } else {
+        format!(
+            "Guardada en {path}, pero no se pudo copiar al portapapeles, que puede tener contenido anterior"
+        )
+    };
+    if let Err(e) = shown {
+        notice += &format!(". No se pudo volver a mostrar Boopcap: {e}");
+    }
+    Ok(notice)
 }
 
 /// Guarda sin pisar nunca un archivo existente.
-fn save_png(dir: &Path, name: &str, image: &RgbaImage) -> io::Result<PathBuf> {
-    if image.width() == 0 || image.height() == 0 {
+fn save_png(
+    dir: &Path,
+    name: &str,
+    image: &RgbaImage,
+    write: impl Fn(&mut File, &[u8]) -> io::Result<()>,
+) -> io::Result<PathBuf> {
+    if is_empty(image) {
         return Err(io::Error::other("la imagen está vacía"));
     }
     let mut png = io::Cursor::new(Vec::new());
@@ -175,10 +231,14 @@ fn save_png(dir: &Path, name: &str, image: &RgbaImage) -> io::Result<PathBuf> {
         };
         let path = dir.join(file_name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => {
-                let mut writer = BufWriter::new(file);
-                writer.write_all(png.get_ref())?;
-                writer.flush()?;
+            Ok(mut file) => {
+                let written = write(&mut file, png.get_ref());
+                // Windows no borra un archivo abierto.
+                drop(file);
+                if let Err(e) = written {
+                    let _ = fs::remove_file(&path);
+                    return Err(e);
+                }
                 return Ok(path);
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -186,6 +246,10 @@ fn save_png(dir: &Path, name: &str, image: &RgbaImage) -> io::Result<PathBuf> {
         }
     }
     unreachable!()
+}
+
+fn write_file(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)
 }
 
 fn copy(image: &RgbaImage) -> Result<(), arboard::Error> {
@@ -251,7 +315,7 @@ mod tests {
     fn guarda_los_mismos_pixeles() {
         let dir = temp_dir("pixeles");
         let image = RgbaImage::from_fn(3, 2, |x, y| Rgba([x as u8 * 80, y as u8 * 90, 7, 255]));
-        let path = save_png(&dir, "a", &image).unwrap();
+        let path = save_png(&dir, "a", &image, write_file).unwrap();
         assert_eq!(image::open(path).unwrap().to_rgba8(), image);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -261,8 +325,8 @@ mod tests {
         let dir = temp_dir("repetida");
         let red = RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255]));
         let blue = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 255]));
-        let first = save_png(&dir, "a", &red).unwrap();
-        let second = save_png(&dir, "a", &blue).unwrap();
+        let first = save_png(&dir, "a", &red, write_file).unwrap();
+        let second = save_png(&dir, "a", &blue, write_file).unwrap();
         assert_ne!(first, second);
         assert_eq!(image::open(first).unwrap().to_rgba8(), red);
         assert_eq!(image::open(second).unwrap().to_rgba8(), blue);
@@ -272,7 +336,102 @@ mod tests {
     #[test]
     fn rechaza_una_imagen_vacia() {
         let dir = temp_dir("vacia");
-        assert!(save_png(&dir, "a", &RgbaImage::new(0, 0)).is_err());
+        assert!(save_png(&dir, "a", &RgbaImage::new(0, 0), write_file).is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn una_escritura_fallida_no_deja_un_archivo_incompleto() {
+        let dir = temp_dir("incompleta");
+        let image = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 255]));
+        let existing = save_png(&dir, "a", &image, write_file).unwrap();
+        let before = fs::read(&existing).unwrap();
+
+        let error = save_png(&dir, "a", &image, |file, bytes| {
+            file.write_all(&bytes[..10])?;
+            Err(io::Error::other("disco lleno"))
+        })
+        .unwrap_err();
+
+        assert_eq!(error.to_string(), "disco lleno");
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files, std::slice::from_ref(&existing));
+        assert_eq!(fs::read(existing).unwrap(), before);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn si_no_se_puede_guardar_igual_se_copia() {
+        let image = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 255]));
+        for (copied, notice) in [
+            (true, "La imagen sí se copió al portapapeles."),
+            (
+                false,
+                "Tampoco se pudo copiar al portapapeles, que puede tener contenido anterior.",
+            ),
+        ] {
+            let mut received = None;
+            let saved = store_in(Err("sin carpeta".into()), &image, |image| {
+                received = Some(image.clone());
+                copied
+            });
+            assert_eq!(received.as_ref(), Some(&image));
+            assert!(needs_notice(&saved));
+            assert_eq!(
+                finish(saved, Ok(())),
+                Err(format!(
+                    "No se pudo guardar la captura: sin carpeta. {notice}"
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn una_imagen_vacia_no_llega_al_portapapeles() {
+        let saved = store_in(Err("sin carpeta".into()), &RgbaImage::new(0, 0), |_| {
+            panic!("no se tiene que copiar")
+        });
+        assert!(saved.is_err());
+    }
+
+    fn saved(copied: bool) -> Result<Saved, String> {
+        Ok(Saved {
+            path: "a.png".into(),
+            copied,
+        })
+    }
+
+    #[test]
+    fn avisa_si_se_guardo_pero_no_se_copio() {
+        assert!(needs_notice(&saved(false)));
+        assert_eq!(
+            finish(saved(false), Ok(())).unwrap(),
+            "Guardada en a.png, pero no se pudo copiar al portapapeles, que puede tener contenido anterior"
+        );
+    }
+
+    #[test]
+    fn una_captura_sin_fallas_no_trae_la_ventana() {
+        assert!(!needs_notice(&saved(true)));
+        assert_eq!(
+            finish(saved(true), Ok(())).unwrap(),
+            "Copiada al portapapeles y guardada en a.png"
+        );
+    }
+
+    #[test]
+    fn si_la_ventana_no_vuelve_la_captura_figura_guardada() {
+        let failed = || Err(io::Error::other("sin foco").into());
+        assert_eq!(
+            finish(saved(true), failed()).unwrap(),
+            "Copiada al portapapeles y guardada en a.png. No se pudo volver a mostrar Boopcap: sin foco"
+        );
+        assert_eq!(
+            finish(saved(false), failed()).unwrap(),
+            "Guardada en a.png, pero no se pudo copiar al portapapeles, que puede tener contenido anterior. No se pudo volver a mostrar Boopcap: sin foco"
+        );
     }
 }

@@ -5,7 +5,6 @@
 
   type Source = { id: number; name: string };
   type Sources = { monitors: Source[]; windows: Source[] };
-  type Capture = { path: string; copied: boolean };
 
   let sources = $state<Sources>({ monitors: [], windows: [] });
   let message = $state("");
@@ -31,26 +30,20 @@
       sources = await invoke<Sources>("list_sources");
     });
 
-  function report(result: Capture | null) {
-    // Se canceló la selección de zona.
-    if (!result) return;
-    const { path, copied } = result;
-    message = copied
-      ? `Copiada al portapapeles y guardada en ${path}`
-      : `Guardada en ${path}, pero no se pudo copiar al portapapeles.`;
-  }
-
+  // Sin aviso, se canceló la selección de zona.
   const capture = (command: "capture_monitor" | "capture_window" | "capture_zone", id?: number) =>
-    run(async () => report(await invoke<Capture | null>(command, { id })));
+    run(async () => {
+      message = (await invoke<string | null>(command, { id })) ?? "";
+    });
 
   onMount(() => {
     refresh();
     invoke<typeof shortcut>("shortcut_status").then((status) => (shortcut = status));
     // Capturas que empezaron desde el atajo o el ícono de la barra.
-    const unlisten = listen<{ Ok: Capture | null } | { Err: string }>("zone-result", ({ payload }) =>
+    const unlisten = listen<{ Ok: string | null } | { Err: string }>("zone-result", ({ payload }) =>
       run(async () => {
         if ("Err" in payload) throw payload.Err;
-        report(payload.Ok);
+        message = payload.Ok ?? "";
       }),
     );
     return () => unlisten.then((stop) => stop());
