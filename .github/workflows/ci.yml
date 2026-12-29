@@ -8,33 +8,76 @@ on:
 permissions:
   contents: read
 
+# Un commit nuevo en un PR cancela la corrida anterior; en main corren todas.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+# Un corte breve de red no tiene que hacer fallar el CI: Cargo reintenta 3 veces por defecto.
+env:
+  CARGO_NET_RETRY: 10
+
+# Las Mac Apple Silicon de GitHub no dan abasto (actions/runner-images#15291):
+# los tests corren en Intel y la app se compila para Apple Silicon.
+# Tests y compilación van en paralelo porque esas Mac son lentas.
 jobs:
-  build:
+  tests:
+    name: tests (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        include:
+          - { name: mac, os: macos-26-intel }
+          - { name: windows, os: windows-latest }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+        working-directory: src-tauri
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
       - run: pnpm build
-      - run: cargo fmt --check
-        working-directory: src-tauri
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: src-tauri
       - run: cargo test --locked
         working-directory: src-tauri
-      - run: pnpm tauri build --no-bundle
+
+  app:
+    name: app (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac, os: macos-26-intel, target: aarch64-apple-darwin }
+          - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --no-bundle --target ${{ matrix.target }}
