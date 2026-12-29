@@ -18,6 +18,7 @@ use crate::{
     zone::{self, Rect},
 };
 
+mod mixer;
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
 mod platform;
@@ -26,6 +27,9 @@ mod platform;
 mod platform;
 
 pub const FRAME_RATE: u32 = 30;
+
+/// Bits por segundo del sonido. Es uno de los cuatro valores que acepta Windows.
+pub const AUDIO_BITRATE: u32 = 160_000;
 
 const BUSY: &str = "Ya hay una grabación en curso.";
 
@@ -45,6 +49,26 @@ pub enum Source {
         monitor: u32,
         rect: Rect,
     },
+}
+
+/// Qué sonidos se graban.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct Audio {
+    pub microphone: bool,
+    /// De una ventana, en Mac solo suena su app. En Windows suena todo.
+    pub system: bool,
+}
+
+impl Audio {
+    fn tracks(self) -> usize {
+        usize::from(self.microphone) + usize::from(self.system)
+    }
+
+    /// El micrófono va primero. El sistema ocupa la pista que queda.
+    #[cfg(target_os = "macos")]
+    fn system_track(self) -> usize {
+        usize::from(self.microphone)
+    }
 }
 
 /// Avisa que el sistema cortó la grabación, por ejemplo al desconectar la pantalla.
@@ -69,13 +93,14 @@ pub fn start_recording(
     app: AppHandle,
     recorder: State<Recorder>,
     source: Source,
+    audio: Audio,
 ) -> Result<(), String> {
-    start(&app, &recorder, source)
+    start(&app, &recorder, source, audio)
 }
 
 /// Si se cancela la selección, no graba.
 #[tauri::command(async)]
-pub fn record_zone(app: AppHandle, recorder: State<Recorder>) -> Result<(), String> {
+pub fn record_zone(app: AppHandle, recorder: State<Recorder>, audio: Audio) -> Result<(), String> {
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
@@ -91,15 +116,18 @@ pub fn record_zone(app: AppHandle, recorder: State<Recorder>) -> Result<(), Stri
     if rect.width == 0 || rect.height == 0 {
         return Err("La zona es demasiado chica para grabarla.".into());
     }
-    start(&app, &recorder, Source::Zone { monitor, rect })
+    start(&app, &recorder, Source::Zone { monitor, rect }, audio)
 }
 
-fn start(app: &AppHandle, recorder: &Recorder, source: Source) -> Result<(), String> {
+fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> Result<(), String> {
     let turn = recorder.turn.lock().unwrap();
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
     ensure_permission()?;
+    if audio.microphone {
+        platform::ensure_microphone()?;
+    }
     let dir = app
         .path()
         .video_dir()
@@ -117,7 +145,7 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source) -> Result<(), Str
             thread::spawn(move || finish(&app, Some(reason)));
         })
     };
-    let session = platform::start(source, &path, interrupted).inspect_err(|_| {
+    let session = platform::start(source, audio, &path, interrupted).inspect_err(|_| {
         let _ = fs::remove_file(&path);
     })?;
     *recorder.active.lock().unwrap() = Some(Active {
@@ -256,6 +284,7 @@ mod tests {
     }
 
     /// Graba de verdad: necesita el permiso y deja el video para revisarlo.
+    /// Con `BOOPCAP_MIC=1` y `BOOPCAP_SYSTEM=1` suma los sonidos.
     /// Con `BOOPCAP_RECT=x,y,ancho,alto` graba esa zona de la pantalla.
     /// `BOOPCAP_SOURCE='{"type":"monitor","id":1}' BOOPCAP_SECONDS=5 BOOPCAP_OUT=a.mp4 cargo test -- --ignored graba`
     #[test]
@@ -281,6 +310,10 @@ mod tests {
         }
         let session = platform::start(
             source,
+            Audio {
+                microphone: std::env::var("BOOPCAP_MIC").is_ok(),
+                system: std::env::var("BOOPCAP_SYSTEM").is_ok(),
+            },
             &path,
             Box::new(|reason| eprintln!("cortada: {reason}")),
         )

@@ -1,6 +1,11 @@
 //! ScreenCaptureKit entrega los cuadros y AVAssetWriter los guarda.
 
-use std::{path::Path, ptr::NonNull, sync::Mutex, sync::mpsc, time::Duration};
+use std::{
+    path::Path,
+    ptr::NonNull,
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -17,8 +22,16 @@ use objc2_foundation::{
 };
 use objc2_screen_capture_kit::*;
 
-use super::{FRAME_RATE, OnInterrupted, Source, bitrate, video_size};
+use super::{
+    AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
+    mixer::{CHANNELS, Mixer, SAMPLE_RATE},
+    video_size,
+};
 use crate::zone::Rect;
+
+#[path = "macos_audio.rs"]
+mod audio;
+pub use audio::ensure_microphone;
 
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,6 +39,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Session {
     stream: Retained<SCStream>,
     output: Retained<Output>,
+    microphone: Option<audio::Microphone>,
 }
 
 // SAFETY: ScreenCaptureKit y AVAssetWriter se pueden usar desde cualquier hilo. El estado que
@@ -33,16 +47,20 @@ pub struct Session {
 unsafe impl Send for Session {}
 
 struct Ivars {
-    writer: Mutex<Writer>,
-    on_interrupted: OnInterrupted,
+    writer: Arc<Mutex<Writer>>,
+    on_interrupted: Arc<OnInterrupted>,
+    system_track: usize,
 }
 
 struct Writer {
     writer: Retained<AVAssetWriter>,
     video: Retained<AVAssetWriterInput>,
+    sound: Option<Sound>,
+    /// Momento del primer cuadro.
+    start: Option<CMTime>,
     /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
     last: Option<(CFRetained<CMSampleBuffer>, CMTime)>,
-    /// Ya no recibe cuadros: se detuvo o falló.
+    /// Ya no recibe nada: se detuvo o falló.
     finished: bool,
 }
 
@@ -63,11 +81,20 @@ define_class!(
             sample: &CMSampleBuffer,
             kind: SCStreamOutputType,
         ) {
-            if kind == SCStreamOutputType::Screen {
-                let failed = self.ivars().writer.lock().unwrap().add_frame(sample).err();
-                if let Some(reason) = failed {
-                    (self.ivars().on_interrupted)(reason);
-                }
+            let mut writer = self.ivars().writer.lock().unwrap();
+            let added = if kind == SCStreamOutputType::Screen {
+                writer.add_frame(sample)
+            } else {
+                writer.add_audio(
+                    self.ivars().system_track,
+                    sample,
+                    // SAFETY: el audio es válido durante la llamada.
+                    unsafe { sample.presentation_time_stamp() },
+                )
+            };
+            drop(writer);
+            if let Err(reason) = added {
+                (self.ivars().on_interrupted)(reason);
             }
         }
     }
@@ -80,8 +107,16 @@ define_class!(
     }
 );
 
+// SAFETY: AVAssetWriter y sus entradas admiten llamadas desde cualquier hilo, y `Mutex` las ordena.
+unsafe impl Send for Writer {}
+
+struct Sound {
+    input: Retained<AVAssetWriterInput>,
+    mixer: Mixer,
+}
+
 impl Writer {
-    fn new(path: &Path, width: u32, height: u32) -> Result<Self, String> {
+    fn new(path: &Path, width: u32, height: u32, tracks: usize) -> Result<Self, String> {
         // AVAssetWriter exige que el archivo no exista. El nombre ya quedó reservado.
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
         let url = NSURL::from_file_path(path).ok_or("la ruta del video no es válida")?;
@@ -96,12 +131,26 @@ impl Writer {
             );
             video.setExpectsMediaDataInRealTime(true);
             writer.addInput(&video);
+            let sound = (tracks > 0).then(|| {
+                let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                    AVMediaTypeAudio.unwrap(),
+                    Some(&audio::aac_settings()),
+                );
+                input.setExpectsMediaDataInRealTime(true);
+                writer.addInput(&input);
+                Sound {
+                    input,
+                    mixer: Mixer::new(tracks),
+                }
+            });
             if !writer.startWriting() {
                 return Err(writer_error(&writer));
             }
             Ok(Self {
                 writer,
                 video,
+                sound,
+                start: None,
                 last: None,
                 finished: false,
             })
@@ -125,8 +174,9 @@ impl Writer {
                 return Ok(());
             }
             let time = sample.presentation_time_stamp();
-            if self.last.is_none() {
+            if self.start.is_none() {
                 self.writer.startSessionAtSourceTime(time);
+                self.start = Some(time);
             }
             if !self.video.appendSampleBuffer(sample) {
                 self.finished = true;
@@ -157,6 +207,13 @@ impl Writer {
             if repeat.seconds() > last.seconds() && self.video.isReadyForMoreMediaData() {
                 self.repeat(&sample, repeat, frame);
             }
+            if let Some(start) = self.start {
+                self.wait_audio();
+                self.write_audio(position(start, end))?;
+            }
+            if let Some(sound) = &self.sound {
+                sound.input.markAsFinished();
+            }
             self.video.markAsFinished();
             self.writer.endSessionAtSourceTime(end);
             let (done, finished) = mpsc::channel();
@@ -172,6 +229,57 @@ impl Writer {
             } else {
                 Err(writer_error(&self.writer))
             }
+        }
+    }
+
+    /// Lo que suena antes del primer cuadro no entra en el video.
+    fn add_audio(
+        &mut self,
+        track: usize,
+        sample: &CMSampleBuffer,
+        time: CMTime,
+    ) -> Result<(), String> {
+        let (Some(start), Some(sound), false) = (self.start, &mut self.sound, self.finished) else {
+            return Ok(());
+        };
+        // SAFETY: el audio es válido durante la llamada y el reloj solo se consulta.
+        let samples = unsafe { audio::stereo(sample)? };
+        sound.mixer.push(track, position(start, time), &samples);
+        // Medio segundo de margen para que lleguen todas las pistas.
+        let now = unsafe { CMClock::host_time_clock().time() };
+        let ready = position(start, now) - i64::from(SAMPLE_RATE) / 2;
+        self.write_audio(ready)
+    }
+
+    fn write_audio(&mut self, until: i64) -> Result<(), String> {
+        let (Some(start), Some(sound)) = (self.start, &mut self.sound) else {
+            return Ok(());
+        };
+        // SAFETY: `Mutex` evita que dos hilos escriban.
+        unsafe {
+            // Si el codificador no da abasto, el audio espera en el mezclador.
+            if until <= sound.mixer.position() || !sound.input.isReadyForMoreMediaData() {
+                return Ok(());
+            }
+            let from = CMTime::new(sound.mixer.position(), SAMPLE_RATE as i32);
+            let sample = audio::sample(&sound.mixer.take(until), start.add(from))?;
+            if !sound.input.appendSampleBuffer(&sample) {
+                self.finished = true;
+                return Err(writer_error(&self.writer));
+            }
+        }
+        Ok(())
+    }
+
+    /// Al terminar, el audio pendiente tiene que entrar.
+    fn wait_audio(&self) {
+        let Some(sound) = &self.sound else { return };
+        for _ in 0..100 {
+            // SAFETY: solo consulta el estado.
+            if unsafe { sound.input.isReadyForMoreMediaData() } {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -199,6 +307,7 @@ impl Writer {
 
 pub fn start(
     source: Source,
+    sounds: Audio,
     path: &Path,
     on_interrupted: OnInterrupted,
 ) -> Result<Session, String> {
@@ -229,12 +338,24 @@ pub fn start(
         // '420v', el formato que usa H.264: evita una conversión.
         config.setPixelFormat(u32::from_be_bytes(*b"420v"));
         config.setQueueDepth(6);
+        config.setCapturesAudio(sounds.system);
+        config.setSampleRate(SAMPLE_RATE as isize);
+        config.setChannelCount(CHANNELS as isize);
+        config.setExcludesCurrentProcessAudio(true);
 
-        let writer = Writer::new(path, width, height)
+        let writer = Writer::new(path, width, height, sounds.tracks())
             .map_err(|e| format!("No se pudo crear el video: {e}"))?;
+        let writer = Arc::new(Mutex::new(writer));
+        let on_interrupted = Arc::new(on_interrupted);
+        let microphone = if sounds.microphone {
+            Some(audio::Microphone::start(&writer, &on_interrupted)?)
+        } else {
+            None
+        };
         let output = Output::alloc().set_ivars(Ivars {
-            writer: Mutex::new(writer),
+            writer,
             on_interrupted,
+            system_track: sounds.system_track(),
         });
         let output: Retained<Output> = msg_send![super(output), init];
         let stream = SCStream::initWithFilter_configuration_delegate(
@@ -251,9 +372,23 @@ pub fn start(
                 Some(&queue),
             )
             .map_err(describe)?;
+        if sounds.system {
+            let queue = DispatchQueue::new("com.refactoria.boopcap.audio", None);
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Audio,
+                    Some(&queue),
+                )
+                .map_err(describe)?;
+        }
         wait(|done| stream.startCaptureWithCompletionHandler(Some(done)))
             .map_err(|e| format!("No se pudo empezar a grabar: {e}"))?;
-        Ok(Session { stream, output })
+        Ok(Session {
+            stream,
+            output,
+            microphone,
+        })
     }
 }
 
@@ -315,6 +450,7 @@ impl Session {
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
         // SAFETY: el aviso vive hasta que el sistema lo llama.
         let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+        drop(self.microphone);
         self.output.ivars().writer.lock().unwrap().finish()
     }
 }
@@ -379,6 +515,13 @@ fn describe(error: Retained<NSError>) -> String {
 fn writer_error(writer: &AVAssetWriter) -> String {
     // SAFETY: solo lee una propiedad.
     unsafe { writer.error() }.map_or_else(|| "error desconocido".into(), describe)
+}
+
+/// Posición en el video, en muestras.
+fn position(start: CMTime, time: CMTime) -> i64 {
+    // SAFETY: solo hace cuentas con los dos tiempos.
+    let elapsed = unsafe { time.subtract(start).seconds() };
+    (elapsed * f64::from(SAMPLE_RATE)).round() as i64
 }
 
 fn video_settings(width: u32, height: u32) -> Retained<NSDictionary<NSString, AnyObject>> {
