@@ -16,7 +16,7 @@ Issue: refactor-ia/boopcap#1.
 ## Log
 
 - L1 — Juan (2026-12-29): "CI tiene que andar fino, muy fino".
-- L2 — De los 13 intentos de Mac con `macos-latest` que terminaron por su cuenta, 7 se cancelaron sin máquina ni pasos, casi todos a los 15 minutos. GitHub reconoce falta de capacidad en Apple Silicon: actions/runner-images#15291.
+- L2 — De los 14 intentos de Mac con `macos-latest` que terminaron sin que los canceláramos, 9 se cancelaron sin máquina ni pasos, casi todos a los 15 minutos. GitHub reconoce falta de capacidad en Apple Silicon: actions/runner-images#15291.
 - L3 — Prueba con cuatro etiquetas a la vez (corrida 52596829851): `macos-26-intel` y `macos-15-intel` arrancaron en 4 y 6 segundos; `macos-26` y `macos-15` seguían en cola a los 95.
 - L4 — Los tests dejan de correr en Apple Silicon dentro del CI. Se corren ahí en la Mac de desarrollo antes de cada PR. Cuando GitHub retire Intel o recupere capacidad, volver a Apple Silicon.
 - L5 — La caché ocupaba 9,3 GB de los 10 GB del repositorio porque cada PR guardaba la suya.
