@@ -13,6 +13,10 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+# Un corte breve de red no tiene que hacer fallar el CI: Cargo reintenta 3 veces por defecto.
+env:
+  CARGO_NET_RETRY: 10
+
 # Las Mac Apple Silicon de GitHub no dan abasto (actions/runner-images#15291):
 # los tests corren en Intel y la app se compila para Apple Silicon.
 # Tests y compilación van en paralelo porque esas Mac son lentas.
