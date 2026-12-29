@@ -42,7 +42,10 @@
   }
 
   function cancel(e: KeyboardEvent) {
-    if (e.key === "Escape") send({ type: "cancelled" });
+    if (e.key !== "Escape") return;
+    // Si el botón sigue apretado, soltarlo ya no elige nada.
+    drag = undefined;
+    send({ type: "cancelled" });
   }
 
   onMount(async () => {

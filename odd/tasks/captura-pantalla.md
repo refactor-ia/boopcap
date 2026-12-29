@@ -11,6 +11,7 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - S5 — Aviso claro si falta el permiso de grabación de pantalla en Mac; no guarda una imagen vacía.
 - S6 — Las tres capturas funcionan en Mac, con dos monitores y escalas distintas. En Windows, el código compila y pasa los tests en CI; la prueba en una PC real queda afuera (L14).
 - S7 — Si falla la escritura del PNG, no queda un archivo incompleto y la imagen se copia igual al portapapeles. Si la captura se guardó pero falló el portapapeles o la vuelta de la ventana, la persona se entera de que está guardada y de qué falló, aunque Boopcap estuviera oculto.
+- S8 — Cancelar con Escape a mitad del arrastre no guarda nada al soltar el mouse. Un clic con un temblor de menos de 4 unidades en ambos sentidos no guarda una imagen: la selección sigue abierta.
 
 ## Tasks
 
@@ -21,6 +22,7 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - [x] T5 — S5: permiso en Mac — incluido en T2, comprobado en L13
 - [ ] T6 — S6: revisión con Cortex y evidencia de los PR #4, #5 y #6 (L14)
 - [ ] T7 — S7: corregir los hallazgos de la revisión con Cortex (L15)
+- [ ] T8 — S8: corregir los dos hallazgos de la segunda revisión con Cortex (L18)
 
 ## Log
 
@@ -41,3 +43,4 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - L15 — Revisión con Cortex de los PR #4 (`f43da1c`), #5 (`6c13f59`) y #6 (`b46b037`): sin defectos de código que bloqueen. Se corrigen en T7: PNG incompleto con el disco lleno, falla silenciosa del portapapeles con la ventana oculta y captura guardada que parece fallida. Quedan anotados: dos copias abiertas en Windows, permiso quitado con la app abierta y pantalla desconectada durante la selección (los dos últimos, sin comprobar).
 - L16 — Las cuatro pantallas de Juan informan escala 2 (`NSScreen.backingScaleFactor`, 2026-12-29). La parte de S6 sobre escalas distintas sigue sin comprobar en un equipo real.
 - L17 — T7 implementada: con el código anterior fallaron 4 tests por lo esperado; con la corrección pasan los 19 en Mac. Falta comprobar en la app abierta que la ventana vuelva con el aviso.
+- L18 — Segunda revisión con Cortex, con modelos distintos del que escribió el código: `nan/glm5.4` en los PR #4 a #7 y `nan/deepseek-v4-flash` como prueba adversarial. Ningún hallazgo bloquea. Se corrigen en T8 dos sospechas: un arrastre sin soltar que se envía después de Escape, y el clic con temblor que guarda una imagen diminuta. La primera ronda (L15) corrió con el mismo modelo que escribió el código y no cuenta como independiente.

@@ -29,6 +29,9 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 /// tao y Electron esperan lo mismo.
 const DOCK_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Un arrastre menor en ambos sentidos es un clic con temblor. En unidades de la página.
+const MIN_DRAG: f64 = 4.0;
+
 const LABEL_PREFIX: &str = "zone-";
 
 /// Selección en curso. La consultan las ventanas que cubren cada pantalla.
@@ -350,6 +353,12 @@ fn close_overlays(app: &AppHandle) {
 
 /// Usa la proporción entre la imagen y la página, así no depende de las unidades de cada sistema.
 fn to_pixels(selection: &Selection, image_width: u32, image_height: u32) -> Option<Rect> {
+    let too_short = |start: f64, end: f64| (end - start).abs() < MIN_DRAG;
+    if too_short(selection.start_x, selection.end_x)
+        && too_short(selection.start_y, selection.end_y)
+    {
+        return None;
+    }
     let edge = |value: f64, view: f64, pixels: u32| {
         ((value / view).clamp(0.0, 1.0) * f64::from(pixels)).round() as u32
     };
@@ -460,6 +469,22 @@ mod tests {
         ] {
             assert_eq!(serde_json::from_str::<ZoneEvent>(json).unwrap(), event);
         }
+    }
+
+    #[test]
+    fn ignora_un_clic_con_temblor() {
+        for end in [(11.0, 21.0), (13.9, 16.1)] {
+            assert_eq!(to_pixels(&drag((10.0, 20.0), end), 2000, 1600), None);
+        }
+        // Una franja fina pero larga sí es una zona elegida.
+        assert_eq!(
+            to_pixels(&drag((10.0, 20.0), (300.0, 21.0)), 2000, 1600),
+            rect(20, 40, 580, 2)
+        );
+        assert_eq!(
+            to_pixels(&drag((10.0, 20.0), (14.0, 20.5)), 2000, 1600),
+            rect(20, 40, 8, 1)
+        );
     }
 
     #[test]
