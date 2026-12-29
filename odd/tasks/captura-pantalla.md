@@ -21,7 +21,7 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - [x] T4 — S4: atajo global e ícono, y zona sobre apps en pantalla completa en Mac — PR #6, commit 7c1c6ea
 - [x] T5 — S5: permiso en Mac — incluido en T2, comprobado en L13
 - [x] T6 — S6: revisión con Cortex y evidencia de los PR #4 a #7 (L14)
-- [ ] T9 — S6: comprobar las capturas con pantallas de escalas distintas (L16)
+- [x] T9 — S6: comprobar las capturas con pantallas de escalas distintas (L16) — comprobado en L22
 - [x] T7 — S7: corregir los hallazgos de la revisión con Cortex (L15) — PR #7, commit 97d80b3, comprobado en L19
 - [x] T8 — S8: corregir los dos hallazgos de la segunda revisión con Cortex (L18) — PR #7, commit 97d80b3, comprobado en L20
 
@@ -48,3 +48,4 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - L19 — S7 en la app abierta (Mac, `9ae3ba6`), con la carpeta sin permiso de escritura: el aviso dice que no se guardó y que la imagen sí se copió, y no queda ningún archivo nuevo. Con la ventana cerrada a mitad de una captura (proceso ralentizado a propósito), se ocultó a las 16:13:40.264 y volvió sola a las 16:13:40.645 con el aviso. Sin comprobar: disco lleno y portapapeles bloqueado reales, y la vuelta desde una zona elegida con la ventana oculta.
 - L20 — S8 en la página de selección, en Chrome y con el backend simulado: arrastrar, Escape y soltar enviaba `cancelled` y `selected` en `3fc9c8d`; en `9ae3ba6`, solo `cancelled`. El clic con temblor está cubierto por un test.
 - L21 — Tercera revisión, de `9ae3ba6`, con `nan/glm5.4`: ningún hallazgo bloquea. Quedan anotados: si además de la escritura falla el borrado, el archivo incompleto queda sin aviso; y si la ventana no puede volver después de una selección fallida, ese segundo error no se informa.
+- L22 — T9 (2026-12-29), en Mac, sobre `153a1ad` con código de prueba que no se subió: dos pantallas virtuales, de escala 1 y 2, a la vez. Pantalla completa, ventana y zona dieron el tamaño y la posición exactos de un rectángulo conocido (zona: 301 × 200 y 602 × 400 píxeles, sin ningún píxel ajeno), y la selección cubrió las cuatro esquinas de cada pantalla. El arrastre se simuló dentro de la página. Sin comprobar: un monitor físico de escala 1 y escalas distintas en Windows.
