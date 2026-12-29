@@ -75,8 +75,18 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Actualiza el ícono y el atajo. Corre en el hilo principal y lee el estado ahí, así dos cambios
+/// seguidos no se pisan.
+pub fn update_recording(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let recording = handle.state::<record::Recorder>().is_recording();
+        show_recording(&handle, recording);
+    });
+}
+
 /// Aviso visible mientras se graba, aunque la ventana esté cerrada.
-pub fn show_recording(app: &AppHandle, recording: bool) {
+fn show_recording(app: &AppHandle, recording: bool) {
     if let Some(tray) = app.try_state::<Tray>() {
         let _ = tray.stop.set_enabled(recording);
         // En Windows el ícono no lleva texto al lado.
@@ -88,6 +98,9 @@ pub fn show_recording(app: &AppHandle, recording: bool) {
         }));
     }
     let shortcuts = app.global_shortcut();
+    if shortcuts.is_registered(STOP_SHORTCUT) == recording {
+        return;
+    }
     let changed = if recording {
         shortcuts.on_shortcut(STOP_SHORTCUT, |app, _, event| {
             if event.state == ShortcutState::Pressed {

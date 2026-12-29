@@ -48,8 +48,8 @@ pub fn start_recording(
     recorder: State<Recorder>,
     monitor: u32,
 ) -> Result<(), String> {
-    let _turn = recorder.turn.lock().unwrap();
-    if recorder.active.lock().unwrap().is_some() {
+    let turn = recorder.turn.lock().unwrap();
+    if recorder.is_recording() {
         return Err("Ya hay una grabación en curso.".into());
     }
     ensure_permission()?;
@@ -78,9 +78,17 @@ pub fn start_recording(
         path,
         started: Instant::now(),
     });
-    background::show_recording(&app, true);
+    // Al salir, el hilo principal espera el turno: no se lo puede retener mientras se lo usa.
+    drop(turn);
+    background::update_recording(&app);
     let _ = app.emit_to(MAIN, "recording-started", ());
     Ok(())
+}
+
+impl Recorder {
+    pub fn is_recording(&self) -> bool {
+        self.active.lock().unwrap().is_some()
+    }
 }
 
 /// Milisegundos desde que empezó, o `None` si no se está grabando.
@@ -101,12 +109,13 @@ pub fn stop_recording(app: AppHandle) {
 /// Espera a que el archivo quede cerrado. Si no se está grabando, no hace nada.
 pub fn finish(app: &AppHandle, interrupted: Option<String>) {
     let recorder = app.state::<Recorder>();
-    let _turn = recorder.turn.lock().unwrap();
+    let turn = recorder.turn.lock().unwrap();
     let Some(active) = recorder.active.lock().unwrap().take() else {
         return;
     };
     let result = notice(&active.path, active.session.stop(), interrupted);
-    background::show_recording(app, false);
+    drop(turn);
+    background::update_recording(app);
     if result.is_err() {
         let _ = background::show_main(app);
     }

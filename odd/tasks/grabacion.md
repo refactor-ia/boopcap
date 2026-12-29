@@ -43,3 +43,5 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L4 — La app pide macOS 14 o más nuevo: es lo que necesita ScreenCaptureKit para saber el tamaño real de lo que graba.
 - L5 — El atajo para detener es Cmd+Shift+1 en Mac y Ctrl+Shift+1 en Windows, y solo se ocupa mientras se graba. Más de 4K se achica. Boopcap no sale en sus videos en Mac; en Windows sí.
 - L6 — Probado con la app firmada en Mac: detener desde la app, salir a mitad de una grabación y desconectar la pantalla dejan un MP4 que se abre. Sin comprobar: el atajo y el ícono con un clic real, y el consumo con mucho movimiento.
+- L7 — Con toda la pantalla de 2800×1800 cambiando sin parar, en Mac: 527 cuadros en 20,01 s (26 por segundo), 42 MB de memoria y 0,32 s de CPU del proceso, sin contar el codificador del sistema.
+- L8 — Corregido: detener y salir enseguida podía trabar la app, porque el hilo que detenía esperaba al principal y el principal esperaba a ese hilo. La revisión nativa respondió que este cambio no la requiere (riesgo medio).
