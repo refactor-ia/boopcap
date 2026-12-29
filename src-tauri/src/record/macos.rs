@@ -25,6 +25,7 @@ use objc2_screen_capture_kit::*;
 use super::{
     AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
+    timeline::Timeline,
     video_size,
 };
 use crate::{camera, zone::Rect};
@@ -35,6 +36,13 @@ pub use audio::ensure_microphone;
 
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Cada cuántos segundos queda a salvo lo grabado. Si la app se cierra de golpe, el video se abre
+/// hasta ahí.
+const FRAGMENT: i64 = 2;
+
+/// Un cuadro, en la unidad de `ticks`.
+const FRAME_TIME: i64 = SAMPLE_RATE as i64 / FRAME_RATE as i64;
 
 /// Lo que puede tardar en figurar una ventana recién abierta.
 const CAMERA_WAIT: Duration = Duration::from_secs(2);
@@ -61,10 +69,13 @@ struct Writer {
     writer: Retained<AVAssetWriter>,
     video: Retained<AVAssetWriterInput>,
     sound: Option<Sound>,
-    /// Momento del primer cuadro.
-    start: Option<CMTime>,
-    /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
-    last: Option<(CFRetained<CMSampleBuffer>, CMTime)>,
+    timeline: Timeline,
+    /// Momento del primer cuadro, en el tiempo del video.
+    start: Option<i64>,
+    /// Último cuadro escrito. El sistema no manda cuadros nuevos si la pantalla no cambia.
+    last: Option<(CFRetained<CMSampleBuffer>, i64)>,
+    /// Último cuadro que llegó durante la pausa: es lo que se ve al reanudar.
+    waiting: Option<CFRetained<CMSampleBuffer>>,
     /// Ya no recibe nada: se detuvo o falló.
     finished: bool,
 }
@@ -148,6 +159,7 @@ impl Writer {
                     mixer: Mixer::new(tracks),
                 }
             });
+            writer.setMovieFragmentInterval(CMTime::new(FRAGMENT, 1));
             if !writer.startWriting() {
                 return Err(writer_error(&writer));
             }
@@ -155,8 +167,10 @@ impl Writer {
                 writer,
                 video,
                 sound,
+                timeline: Timeline::new(i64::from(SAMPLE_RATE)),
                 start: None,
                 last: None,
+                waiting: None,
                 finished: false,
             })
         }
@@ -170,6 +184,20 @@ impl Writer {
             if self.finished || !sample.is_valid() || sample.image_buffer().is_none() {
                 return Ok(());
             }
+            let kept = CFRetained::retain(NonNull::from(sample));
+            if self.timeline.is_paused() {
+                self.waiting = Some(kept);
+                return Ok(());
+            }
+            self.waiting = None;
+            self.write_frame(kept, ticks(sample.presentation_time_stamp()))
+        }
+    }
+
+    /// `time` es el momento en que se vio.
+    fn write_frame(&mut self, sample: CFRetained<CMSampleBuffer>, time: i64) -> Result<(), String> {
+        // SAFETY: `Mutex` evita que dos hilos escriban.
+        unsafe {
             // Si el codificador no da abasto se saltea el cuadro: el anterior dura más.
             if !self.video.isReadyForMoreMediaData() {
                 if self.writer.status() == AVAssetWriterStatus::Failed {
@@ -178,17 +206,32 @@ impl Writer {
                 }
                 return Ok(());
             }
-            let time = sample.presentation_time_stamp();
+            // Al reanudar puede llegar un cuadro apenas anterior al que ya se escribió.
+            let after = self.last.as_ref().map_or(i64::MIN, |(_, last)| last + 1);
+            let time = self.timeline.at(time).max(after);
             if self.start.is_none() {
-                self.writer.startSessionAtSourceTime(time);
+                self.writer.startSessionAtSourceTime(moment(time));
                 self.start = Some(time);
             }
-            if !self.video.appendSampleBuffer(sample) {
+            if !self.append(&sample, time) {
                 self.finished = true;
                 return Err(writer_error(&self.writer));
             }
-            self.last = Some((CFRetained::retain(NonNull::from(sample)), time));
+            self.last = Some((sample, time));
             Ok(())
+        }
+    }
+
+    fn pause(&mut self) {
+        self.timeline.pause(now());
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        let now = now();
+        self.timeline.resume(now);
+        match self.waiting.take() {
+            Some(sample) if !self.finished => self.write_frame(sample, now),
+            _ => Ok(()),
         }
     }
 
@@ -205,22 +248,21 @@ impl Writer {
                 self.writer.cancelWriting();
                 return Ok(false);
             };
-            let end = CMClock::host_time_clock().time();
-            let frame = CMTime::new(1, FRAME_RATE as i32);
+            let end = self.timeline.at(now()).max(last + 1);
             // Se repite el último cuadro para que el video dure hasta que se detuvo.
-            let repeat = end.subtract(frame);
-            if repeat.seconds() > last.seconds() && self.video.isReadyForMoreMediaData() {
-                self.repeat(&sample, repeat, frame);
+            let repeat = end - FRAME_TIME;
+            if repeat > last && self.video.isReadyForMoreMediaData() {
+                self.append(&sample, repeat);
             }
             self.video.markAsFinished();
             let complete = match self.start {
-                Some(start) => self.finish_audio(position(start, end))?,
+                Some(start) => self.finish_audio(end - start)?,
                 None => true,
             };
             if let Some(sound) = &self.sound {
                 sound.input.markAsFinished();
             }
-            self.writer.endSessionAtSourceTime(end);
+            self.writer.endSessionAtSourceTime(moment(end));
             let (done, finished) = mpsc::channel();
             self.writer
                 .finishWritingWithCompletionHandler(&RcBlock::new(move || {
@@ -251,10 +293,13 @@ impl Writer {
         };
         // SAFETY: el audio es válido durante la llamada y el reloj solo se consulta.
         let samples = unsafe { audio::stereo(sample)? };
-        sound.mixer.push(track, position(start, time), &samples);
+        let pieces = self.timeline.pieces(ticks(time), samples.len() / CHANNELS);
+        for (time, piece) in pieces {
+            let piece = piece.start * CHANNELS..piece.end * CHANNELS;
+            sound.mixer.push(track, time - start, &samples[piece]);
+        }
         // Medio segundo de margen para que lleguen todas las pistas.
-        let now = unsafe { CMClock::host_time_clock().time() };
-        let ready = position(start, now) - i64::from(SAMPLE_RATE) / 2;
+        let ready = self.timeline.at(now()) - start - i64::from(SAMPLE_RATE) / 2;
         self.write_audio(ready)
     }
 
@@ -266,8 +311,8 @@ impl Writer {
         unsafe {
             // Si el codificador no da abasto, el audio espera en el mezclador.
             while until > sound.mixer.position() && sound.input.isReadyForMoreMediaData() {
-                let from = CMTime::new(sound.mixer.position(), SAMPLE_RATE as i32);
-                let sample = audio::sample(&sound.mixer.take(until), start.add(from))?;
+                let from = moment(start + sound.mixer.position());
+                let sample = audio::sample(&sound.mixer.take(until), from)?;
                 if !sound.input.appendSampleBuffer(&sample) {
                     self.finished = true;
                     return Err(writer_error(&self.writer));
@@ -296,10 +341,11 @@ impl Writer {
         }
     }
 
-    unsafe fn repeat(&self, sample: &CMSampleBuffer, time: CMTime, duration: CMTime) {
+    /// Escribe el cuadro en ese momento del video. Los tiempos cambian, la imagen no se copia.
+    unsafe fn append(&self, sample: &CMSampleBuffer, time: i64) -> bool {
         let timing = CMSampleTimingInfo {
-            duration,
-            presentationTimeStamp: time,
+            duration: moment(FRAME_TIME),
+            presentationTimeStamp: moment(time),
             decodeTimeStamp: unsafe { kCMTimeInvalid },
         };
         let mut copy = std::ptr::null_mut();
@@ -311,9 +357,8 @@ impl Writer {
                 &timing,
                 NonNull::from(&mut copy),
             );
-            if let Some(copy) = NonNull::new(copy) {
-                self.video.appendSampleBuffer(&CFRetained::from_raw(copy));
-            }
+            NonNull::new(copy)
+                .is_some_and(|copy| self.video.appendSampleBuffer(&CFRetained::from_raw(copy)))
         }
     }
 }
@@ -490,6 +535,14 @@ impl Session {
         })
     }
 
+    pub fn pause(&self) {
+        self.output.ivars().writer.lock().unwrap().pause();
+    }
+
+    pub fn resume(&self) -> Result<(), String> {
+        self.output.ivars().writer.lock().unwrap().resume()
+    }
+
     /// `false` si no llegó a grabar nada.
     pub fn stop(self) -> Result<bool, String> {
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
@@ -578,11 +631,20 @@ fn writer_error(writer: &AVAssetWriter) -> String {
     unsafe { writer.error() }.map_or_else(|| "error desconocido".into(), describe)
 }
 
-/// Posición en el video, en muestras.
-fn position(start: CMTime, time: CMTime) -> i64 {
-    // SAFETY: solo hace cuentas con los dos tiempos.
-    let elapsed = unsafe { time.subtract(start).seconds() };
-    (elapsed * f64::from(SAMPLE_RATE)).round() as i64
+/// Los tiempos se cuentan en muestras de audio, para que imagen y sonido usen la misma unidad.
+fn ticks(time: CMTime) -> i64 {
+    // SAFETY: solo hace una cuenta.
+    (unsafe { time.seconds() } * f64::from(SAMPLE_RATE)).round() as i64
+}
+
+fn moment(ticks: i64) -> CMTime {
+    // SAFETY: ídem.
+    unsafe { CMTime::new(ticks, SAMPLE_RATE as i32) }
+}
+
+fn now() -> i64 {
+    // SAFETY: solo consulta el reloj.
+    ticks(unsafe { CMClock::host_time_clock().time() })
 }
 
 fn video_settings(width: u32, height: u32) -> Retained<NSDictionary<NSString, AnyObject>> {
