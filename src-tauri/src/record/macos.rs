@@ -1,0 +1,354 @@
+//! ScreenCaptureKit entrega los cuadros y AVAssetWriter los guarda.
+
+use std::{path::Path, ptr::NonNull, sync::Mutex, sync::mpsc, time::Duration};
+
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::{
+    AnyThread, DefinedClass, Message, define_class, msg_send,
+    rc::Retained,
+    runtime::{AnyObject, ProtocolObject},
+};
+use objc2_av_foundation::*;
+use objc2_core_foundation::CFRetained;
+use objc2_core_media::{CMClock, CMSampleBuffer, CMSampleTimingInfo, CMTime, kCMTimeInvalid};
+use objc2_foundation::{
+    NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL,
+};
+use objc2_screen_capture_kit::*;
+
+use super::{FRAME_RATE, OnInterrupted, bitrate, video_size};
+
+/// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+pub struct Session {
+    stream: Retained<SCStream>,
+    output: Retained<Output>,
+}
+
+// SAFETY: ScreenCaptureKit y AVAssetWriter se pueden usar desde cualquier hilo. El estado que
+// comparten los avisos del sistema y `stop` está en un `Mutex`.
+unsafe impl Send for Session {}
+
+struct Ivars {
+    writer: Mutex<Writer>,
+    on_interrupted: OnInterrupted,
+}
+
+struct Writer {
+    writer: Retained<AVAssetWriter>,
+    video: Retained<AVAssetWriterInput>,
+    /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
+    last: Option<(CFRetained<CMSampleBuffer>, CMTime)>,
+    finished: bool,
+}
+
+define_class!(
+    // SAFETY: NSObject no pide nada especial a sus subclases y `Output` no implementa `Drop`.
+    #[unsafe(super(NSObject))]
+    #[name = "BoopcapRecordingOutput"]
+    #[ivars = Ivars]
+    struct Output;
+
+    unsafe impl NSObjectProtocol for Output {}
+
+    unsafe impl SCStreamOutput for Output {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        unsafe fn output(
+            &self,
+            _stream: &SCStream,
+            sample: &CMSampleBuffer,
+            kind: SCStreamOutputType,
+        ) {
+            if kind == SCStreamOutputType::Screen {
+                self.ivars().writer.lock().unwrap().add_frame(sample);
+            }
+        }
+    }
+
+    unsafe impl SCStreamDelegate for Output {
+        #[unsafe(method(stream:didStopWithError:))]
+        unsafe fn stopped(&self, _stream: &SCStream, error: &NSError) {
+            (self.ivars().on_interrupted)(error.localizedDescription().to_string());
+        }
+    }
+);
+
+impl Writer {
+    fn new(path: &Path, width: u32, height: u32) -> Result<Self, String> {
+        // AVAssetWriter exige que el archivo no exista. El nombre ya quedó reservado.
+        std::fs::remove_file(path).map_err(|e| e.to_string())?;
+        let url = NSURL::from_file_path(path).ok_or("la ruta del video no es válida")?;
+        // SAFETY: las constantes existen desde macOS 11 y la app pide macOS 14.
+        unsafe {
+            let writer =
+                AVAssetWriter::assetWriterWithURL_fileType_error(&url, AVFileTypeMPEG4.unwrap())
+                    .map_err(describe)?;
+            let video = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
+                AVMediaTypeVideo.unwrap(),
+                Some(&video_settings(width, height)),
+            );
+            video.setExpectsMediaDataInRealTime(true);
+            writer.addInput(&video);
+            if !writer.startWriting() {
+                return Err(writer_error(&writer));
+            }
+            Ok(Self {
+                writer,
+                video,
+                last: None,
+                finished: false,
+            })
+        }
+    }
+
+    fn add_frame(&mut self, sample: &CMSampleBuffer) {
+        // SAFETY: el cuadro es válido durante la llamada y `Mutex` evita que dos hilos escriban.
+        unsafe {
+            // Sin imagen, avisa que la pantalla no cambió.
+            if self.finished || !sample.is_valid() || sample.image_buffer().is_none() {
+                return;
+            }
+            let time = sample.presentation_time_stamp();
+            if self.last.is_none() {
+                self.writer.startSessionAtSourceTime(time);
+            }
+            // Si el codificador no da abasto se saltea el cuadro: el anterior dura más.
+            if self.video.isReadyForMoreMediaData() && self.video.appendSampleBuffer(sample) {
+                self.last = Some((CFRetained::retain(NonNull::from(sample)), time));
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<(), String> {
+        self.finished = true;
+        // SAFETY: ya no entran cuadros y se llama una sola vez, porque `stop` consume la sesión.
+        unsafe {
+            let Some((sample, last)) = self.last.take() else {
+                self.writer.cancelWriting();
+                return Err("no llegó ninguna imagen de la pantalla".into());
+            };
+            let end = CMClock::host_time_clock().time();
+            let frame = CMTime::new(1, FRAME_RATE as i32);
+            // Se repite el último cuadro para que el video dure hasta que se detuvo.
+            let repeat = end.subtract(frame);
+            if repeat.seconds() > last.seconds() {
+                self.repeat(&sample, repeat, frame);
+            }
+            self.video.markAsFinished();
+            self.writer.endSessionAtSourceTime(end);
+            let (done, finished) = mpsc::channel();
+            self.writer
+                .finishWritingWithCompletionHandler(&RcBlock::new(move || {
+                    let _ = done.send(());
+                }));
+            finished
+                .recv_timeout(TIMEOUT)
+                .map_err(|_| "el sistema tardó demasiado en cerrar el video")?;
+            if self.writer.status() == AVAssetWriterStatus::Completed {
+                Ok(())
+            } else {
+                Err(writer_error(&self.writer))
+            }
+        }
+    }
+
+    unsafe fn repeat(&self, sample: &CMSampleBuffer, time: CMTime, duration: CMTime) {
+        let timing = CMSampleTimingInfo {
+            duration,
+            presentationTimeStamp: time,
+            decodeTimeStamp: unsafe { kCMTimeInvalid },
+        };
+        let mut copy = std::ptr::null_mut();
+        unsafe {
+            CMSampleBuffer::create_copy_with_new_timing(
+                None,
+                sample,
+                1,
+                &timing,
+                NonNull::from(&mut copy),
+            );
+            if let Some(copy) = NonNull::new(copy) {
+                self.video.appendSampleBuffer(&CFRetained::from_raw(copy));
+            }
+        }
+    }
+}
+
+pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result<Session, String> {
+    // SAFETY: las llamadas siguen la documentación de ScreenCaptureKit; los objetos viven en `Session`.
+    unsafe {
+        let content = shareable_content()?;
+        let display = content
+            .displays()
+            .iter()
+            .find(|d| d.displayID() == monitor)
+            .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
+        // Boopcap no sale en el video.
+        let own = content
+            .applications()
+            .iter()
+            .filter(|a| a.processID() == std::process::id() as i32)
+            .collect::<Vec<_>>();
+        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+            SCContentFilter::alloc(),
+            &display,
+            &NSArray::from_retained_slice(&own),
+            &NSArray::new(),
+        );
+        let scale = f64::from(filter.pointPixelScale());
+        let size = filter.contentRect().size;
+        let (width, height) = video_size((size.width * scale) as u32, (size.height * scale) as u32);
+
+        let config = SCStreamConfiguration::new();
+        config.setWidth(width as usize);
+        config.setHeight(height as usize);
+        config.setMinimumFrameInterval(CMTime::new(1, FRAME_RATE as i32));
+        // '420v', el formato que usa H.264: evita una conversión.
+        config.setPixelFormat(u32::from_be_bytes(*b"420v"));
+        config.setQueueDepth(6);
+
+        let writer = Writer::new(path, width, height)
+            .map_err(|e| format!("No se pudo crear el video: {e}"))?;
+        let output = Output::alloc().set_ivars(Ivars {
+            writer: Mutex::new(writer),
+            on_interrupted,
+        });
+        let output: Retained<Output> = msg_send![super(output), init];
+        let stream = SCStream::initWithFilter_configuration_delegate(
+            SCStream::alloc(),
+            &filter,
+            &config,
+            Some(ProtocolObject::from_ref(&*output)),
+        );
+        let queue = DispatchQueue::new("com.refactoria.boopcap.recording", None);
+        stream
+            .addStreamOutput_type_sampleHandlerQueue_error(
+                ProtocolObject::from_ref(&*output),
+                SCStreamOutputType::Screen,
+                Some(&queue),
+            )
+            .map_err(describe)?;
+        wait(|done| stream.startCaptureWithCompletionHandler(Some(done)))
+            .map_err(|e| format!("No se pudo empezar a grabar: {e}"))?;
+        Ok(Session { stream, output })
+    }
+}
+
+impl Session {
+    pub fn stop(self) -> Result<(), String> {
+        // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
+        // SAFETY: el aviso vive hasta que el sistema lo llama.
+        let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
+        self.output.ivars().writer.lock().unwrap().finish()
+    }
+}
+
+fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
+    struct Content(Retained<SCShareableContent>);
+    // SAFETY: es una lista que no cambia después de creada.
+    unsafe impl Send for Content {}
+
+    let (sender, content) = mpsc::channel();
+    let done = RcBlock::new(
+        move |content: *mut SCShareableContent, error: *mut NSError| {
+            // SAFETY: el sistema pasa punteros válidos o nulos.
+            let result = unsafe {
+                Retained::retain(content)
+                    .map(Content)
+                    .ok_or_else(|| error_text(error))
+            };
+            let _ = sender.send(result);
+        },
+    );
+    // SAFETY: el bloque vive hasta que el sistema lo llama.
+    unsafe {
+        SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
+            false, false, &done,
+        );
+    }
+    content
+        .recv_timeout(TIMEOUT)
+        .map_err(|_| "El sistema tardó demasiado en listar las pantallas.".to_string())?
+        .map(|content| content.0)
+        .map_err(|e| format!("No se pudieron listar las pantallas: {e}"))
+}
+
+fn wait(call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+    let (sender, result) = mpsc::channel();
+    call(&RcBlock::new(move |error: *mut NSError| {
+        let result = if error.is_null() {
+            Ok(())
+        } else {
+            // SAFETY: el sistema pasa un error válido.
+            Err(unsafe { error_text(error) })
+        };
+        let _ = sender.send(result);
+    }));
+    result
+        .recv_timeout(TIMEOUT)
+        .map_err(|_| "el sistema tardó demasiado en contestar".to_string())?
+}
+
+unsafe fn error_text(error: *mut NSError) -> String {
+    match unsafe { error.as_ref() } {
+        Some(error) => error.localizedDescription().to_string(),
+        None => "error desconocido".into(),
+    }
+}
+
+fn describe(error: Retained<NSError>) -> String {
+    error.localizedDescription().to_string()
+}
+
+fn writer_error(writer: &AVAssetWriter) -> String {
+    // SAFETY: solo lee una propiedad.
+    unsafe { writer.error() }.map_or_else(|| "error desconocido".into(), describe)
+}
+
+fn video_settings(width: u32, height: u32) -> Retained<NSDictionary<NSString, AnyObject>> {
+    let number = |n: u32| -> Retained<AnyObject> { NSNumber::new_u32(n).into() };
+    let dictionary = |entries: &[(&'static NSString, Retained<AnyObject>)]| {
+        let (keys, values): (Vec<_>, Vec<_>) = entries.iter().cloned().unzip();
+        NSDictionary::from_retained_objects(&keys, &values)
+    };
+    // SAFETY: las constantes existen desde macOS 11 y la app pide macOS 14.
+    unsafe {
+        let compression = dictionary(&[
+            (
+                AVVideoAverageBitRateKey.unwrap(),
+                number(bitrate(width, height)),
+            ),
+            (
+                AVVideoExpectedSourceFrameRateKey.unwrap(),
+                number(FRAME_RATE),
+            ),
+        ]);
+        let text = |s: &'static NSString| -> Retained<AnyObject> { s.retain().into() };
+        let color = dictionary(&[
+            (
+                AVVideoColorPrimariesKey.unwrap(),
+                text(AVVideoColorPrimaries_ITU_R_709_2.unwrap()),
+            ),
+            (
+                AVVideoTransferFunctionKey.unwrap(),
+                text(AVVideoTransferFunction_ITU_R_709_2.unwrap()),
+            ),
+            (
+                AVVideoYCbCrMatrixKey.unwrap(),
+                text(AVVideoYCbCrMatrix_ITU_R_709_2.unwrap()),
+            ),
+        ]);
+        dictionary(&[
+            (
+                AVVideoCodecKey.unwrap(),
+                text(AVVideoCodecTypeH264.unwrap()),
+            ),
+            (AVVideoWidthKey.unwrap(), number(width)),
+            (AVVideoHeightKey.unwrap(), number(height)),
+            (AVVideoCompressionPropertiesKey.unwrap(), compression.into()),
+            (AVVideoColorPropertiesKey.unwrap(), color.into()),
+        ])
+    }
+}
