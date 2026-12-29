@@ -1,0 +1,224 @@
+//! Grabación de la pantalla a MP4. Cada sistema aporta su propia sesión.
+
+use std::{
+    fs::{self, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    thread,
+    time::Instant,
+};
+
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{
+    background::{self, MAIN},
+    capture::ensure_permission,
+};
+
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+mod platform;
+#[cfg(target_os = "windows")]
+#[path = "windows.rs"]
+mod platform;
+
+pub const FRAME_RATE: u32 = 30;
+
+/// Avisa que el sistema cortó la grabación, por ejemplo al desconectar la pantalla.
+type OnInterrupted = Box<dyn Fn(String) + Send + Sync>;
+
+/// Grabación en curso, si hay una.
+#[derive(Default)]
+pub struct Recorder {
+    /// Lo tiene quien esté empezando o terminando, así no se cruzan.
+    turn: Mutex<()>,
+    active: Mutex<Option<Active>>,
+}
+
+struct Active {
+    session: platform::Session,
+    path: PathBuf,
+    started: Instant,
+}
+
+#[tauri::command(async)]
+pub fn start_recording(
+    app: AppHandle,
+    recorder: State<Recorder>,
+    monitor: u32,
+) -> Result<(), String> {
+    let _turn = recorder.turn.lock().unwrap();
+    if recorder.active.lock().unwrap().is_some() {
+        return Err("Ya hay una grabación en curso.".into());
+    }
+    ensure_permission()?;
+    let dir = app
+        .path()
+        .video_dir()
+        .map_err(|e| format!("No se encontró la carpeta de videos: {e}"))?
+        .join("Boopcap");
+    let name = chrono::Local::now()
+        .format("Boopcap %Y-%m-%d %H.%M.%S")
+        .to_string();
+    let path = reserve(&dir, &name).map_err(|e| format!("No se pudo crear el video: {e}"))?;
+    let interrupted: OnInterrupted = {
+        let app = app.clone();
+        Box::new(move |reason| {
+            // Terminar espera al sistema, que ahora está esperando a que vuelva esta función.
+            let app = app.clone();
+            thread::spawn(move || finish(&app, Some(reason)));
+        })
+    };
+    let session = platform::start(monitor, &path, interrupted).inspect_err(|_| {
+        let _ = fs::remove_file(&path);
+    })?;
+    *recorder.active.lock().unwrap() = Some(Active {
+        session,
+        path,
+        started: Instant::now(),
+    });
+    background::show_recording(&app, true);
+    let _ = app.emit_to(MAIN, "recording-started", ());
+    Ok(())
+}
+
+/// Milisegundos desde que empezó, o `None` si no se está grabando.
+#[tauri::command]
+pub fn recording_elapsed(recorder: State<Recorder>) -> Option<u64> {
+    let active = recorder.active.lock().unwrap();
+    active
+        .as_ref()
+        .map(|a| a.started.elapsed().as_millis() as u64)
+}
+
+/// El resultado llega a la página como evento, porque también se detiene desde el atajo y el ícono.
+#[tauri::command(async)]
+pub fn stop_recording(app: AppHandle) {
+    finish(&app, None);
+}
+
+/// Espera a que el archivo quede cerrado. Si no se está grabando, no hace nada.
+pub fn finish(app: &AppHandle, interrupted: Option<String>) {
+    let recorder = app.state::<Recorder>();
+    let _turn = recorder.turn.lock().unwrap();
+    let Some(active) = recorder.active.lock().unwrap().take() else {
+        return;
+    };
+    let result = notice(&active.path, active.session.stop(), interrupted);
+    background::show_recording(app, false);
+    if result.is_err() {
+        let _ = background::show_main(app);
+    }
+    let _ = app.emit_to(MAIN, "recording-finished", result);
+}
+
+fn notice(
+    path: &Path,
+    stopped: Result<(), String>,
+    interrupted: Option<String>,
+) -> Result<String, String> {
+    let path = path.display();
+    match (stopped, interrupted) {
+        (Ok(()), None) => Ok(format!("Grabación guardada en {path}")),
+        (Ok(()), Some(reason)) => Err(format!(
+            "La grabación se cortó: {reason}. Lo grabado hasta ahí quedó en {path}"
+        )),
+        (Err(e), _) => Err(format!(
+            "No se pudo terminar la grabación: {e}. Puede que {path} no se abra."
+        )),
+    }
+}
+
+/// Crea el archivo vacío para no pisar nunca uno existente.
+fn reserve(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let mut file_name = format!("{name}.mp4");
+    for n in 2.. {
+        let path = dir.join(&file_name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                file_name = format!("{name} ({n}).mp4");
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Reduce lo que supere 4K, el máximo que H.264 codifica bien en cualquier equipo.
+/// H.264 necesita medidas pares.
+fn video_size(width: u32, height: u32) -> (u32, u32) {
+    let (long, short) = (width.max(height), width.min(height));
+    let scale = (3840.0 / f64::from(long))
+        .min(2160.0 / f64::from(short))
+        .min(1.0);
+    let even = |side: u32| (((f64::from(side) * scale).round() as u32) & !1).max(2);
+    (even(width), even(height))
+}
+
+/// Bits por segundo: unos 6 Mbps en 1080p y 25 en 4K.
+fn bitrate(width: u32, height: u32) -> u32 {
+    (width * height * FRAME_RATE / 10).max(1_000_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduce_lo_que_supera_4k_sin_deformar() {
+        assert_eq!(video_size(1920, 1080), (1920, 1080));
+        assert_eq!(video_size(7680, 4320), (3840, 2160));
+        assert_eq!(video_size(2160, 5120), (1620, 3840));
+        assert_eq!(video_size(5120, 5120), (2160, 2160));
+    }
+
+    #[test]
+    fn el_video_siempre_tiene_medidas_pares() {
+        assert_eq!(video_size(301, 201), (300, 200));
+        assert_eq!(video_size(1, 1), (2, 2));
+    }
+
+    #[test]
+    fn no_pisa_una_grabacion_del_mismo_segundo() {
+        let dir = std::env::temp_dir().join(format!("boopcap-grabar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(reserve(&dir, "a").unwrap(), dir.join("a.mp4"));
+        assert_eq!(reserve(&dir, "a").unwrap(), dir.join("a (2).mp4"));
+        assert_eq!(reserve(&dir, "a").unwrap(), dir.join("a (3).mp4"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Graba de verdad: necesita el permiso y deja el video para revisarlo.
+    /// `BOOPCAP_MONITOR=<id> BOOPCAP_SECONDS=5 BOOPCAP_OUT=a.mp4 cargo test -- --ignored graba`
+    #[test]
+    #[ignore = "necesita una pantalla y permiso de grabación"]
+    fn graba_una_pantalla_real() {
+        let var = |name| std::env::var(name).unwrap();
+        let path = PathBuf::from(var("BOOPCAP_OUT"));
+        fs::write(&path, "").unwrap();
+        let session = platform::start(
+            var("BOOPCAP_MONITOR").parse().unwrap(),
+            &path,
+            Box::new(|reason| panic!("{reason}")),
+        )
+        .unwrap();
+        thread::sleep(std::time::Duration::from_secs(
+            var("BOOPCAP_SECONDS").parse().unwrap(),
+        ));
+        session.stop().unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 1000);
+    }
+
+    #[test]
+    fn avisa_si_se_corto_o_si_no_se_pudo_cerrar() {
+        let path = Path::new("a.mp4");
+        assert!(notice(path, Ok(()), None).is_ok());
+        let cut = notice(path, Ok(()), Some("se desconectó".into())).unwrap_err();
+        assert!(cut.contains("se desconectó") && cut.contains("quedó en a.mp4"));
+        let failed = notice(path, Err("disco lleno".into()), None).unwrap_err();
+        assert!(failed.contains("disco lleno"));
+    }
+}

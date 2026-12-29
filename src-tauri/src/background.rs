@@ -1,16 +1,16 @@
 //! Lo que mantiene a Boopcap a mano sin su ventana: el atajo global y el ícono de la barra.
 
-use std::error::Error;
+use std::{error::Error, thread};
 
 use serde::Serialize;
 use tauri::{
-    App, AppHandle, Manager, State,
-    menu::{MenuBuilder, MenuEvent},
-    tray::TrayIconBuilder,
+    App, AppHandle, Manager, State, Wry,
+    menu::{MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder},
+    tray::{TrayIcon, TrayIconBuilder},
 };
 use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
 
-use crate::{capture::Captures, zone};
+use crate::{capture::Captures, record, zone};
 
 pub const MAIN: &str = "main";
 
@@ -19,6 +19,18 @@ pub const MAIN: &str = "main";
 const SHORTCUT: &str = "Cmd+Shift+2";
 #[cfg(not(target_os = "macos"))]
 const SHORTCUT: &str = "Ctrl+Shift+2";
+
+/// Detiene la grabación. Solo se registra mientras se graba.
+#[cfg(target_os = "macos")]
+const STOP_SHORTCUT: &str = "Cmd+Shift+1";
+#[cfg(not(target_os = "macos"))]
+const STOP_SHORTCUT: &str = "Ctrl+Shift+1";
+
+/// Lo que cambia en la barra mientras se graba.
+struct Tray {
+    icon: TrayIcon,
+    stop: MenuItem<Wry>,
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub struct ShortcutStatus {
@@ -41,20 +53,60 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         available,
     });
 
+    let stop = MenuItemBuilder::with_id("stop_recording", "Detener grabación")
+        .enabled(false)
+        .build(app)?;
     let menu = MenuBuilder::new(app)
+        .item(&stop)
+        .separator()
         .text("capture_zone", "Capturar zona")
         .text("open", "Abrir Boopcap")
         .separator()
         .text("quit", "Salir")
         .build()?;
     let icon = app.default_window_icon().ok_or("Falta el ícono.")?.clone();
-    TrayIconBuilder::new()
+    let icon = TrayIconBuilder::new()
         .icon(icon)
         .tooltip("Boopcap")
         .menu(&menu)
         .on_menu_event(on_menu_event)
         .build(app)?;
+    app.manage(Tray { icon, stop });
     Ok(())
+}
+
+/// Aviso visible mientras se graba, aunque la ventana esté cerrada.
+pub fn show_recording(app: &AppHandle, recording: bool) {
+    if let Some(tray) = app.try_state::<Tray>() {
+        let _ = tray.stop.set_enabled(recording);
+        // En Windows el ícono no lleva texto al lado.
+        let _ = tray.icon.set_title(recording.then_some("● Grabando"));
+        let _ = tray.icon.set_tooltip(Some(if recording {
+            "Boopcap está grabando"
+        } else {
+            "Boopcap"
+        }));
+    }
+    let shortcuts = app.global_shortcut();
+    let changed = if recording {
+        shortcuts.on_shortcut(STOP_SHORTCUT, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                stop_recording(app);
+            }
+        })
+    } else {
+        shortcuts.unregister(STOP_SHORTCUT)
+    };
+    // Sin atajo se detiene igual desde la app o el ícono.
+    if let Err(e) = changed {
+        eprintln!("No se pudo cambiar {STOP_SHORTCUT}: {e}");
+    }
+}
+
+/// Cerrar el video lleva un momento: no puede frenar a la app.
+fn stop_recording(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || record::finish(&app, None));
 }
 
 fn register_shortcut(app: &App) -> Result<(), Box<dyn Error>> {
@@ -71,6 +123,7 @@ fn register_shortcut(app: &App) -> Result<(), Box<dyn Error>> {
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "capture_zone" => zone::start(app),
+        "stop_recording" => stop_recording(app),
         "open" => open(app),
         "quit" => app.exit(0),
         _ => {}
