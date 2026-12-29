@@ -19,7 +19,7 @@ use xcap::{
 
 use crate::{
     background::{MAIN, show_main},
-    capture::{BUSY, Capture, Captures, HIDE_DELAY, ensure_permission, store},
+    capture::{BUSY, Captures, HIDE_DELAY, ensure_permission, finish, needs_notice, store},
 };
 
 /// Si una página no carga, tampoco atiende Escape: pasado este tiempo se abandona la selección.
@@ -74,9 +74,9 @@ struct Rect {
     height: u32,
 }
 
-/// Devuelve `None` si la persona canceló.
+/// Devuelve el aviso para mostrar, o `None` si la persona canceló.
 #[tauri::command(async)]
-pub fn capture_zone(app: AppHandle, captures: State<Captures>) -> Result<Option<Capture>, String> {
+pub fn capture_zone(app: AppHandle, captures: State<Captures>) -> Result<Option<String>, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     capture(&app)
 }
@@ -93,7 +93,7 @@ pub fn start(app: &AppHandle) {
     });
 }
 
-fn capture(app: &AppHandle) -> Result<Option<Capture>, String> {
+fn capture(app: &AppHandle) -> Result<Option<String>, String> {
     if let Err(error) = ensure_permission() {
         let _ = show_main(app);
         return Err(error);
@@ -114,17 +114,18 @@ fn capture(app: &AppHandle) -> Result<Option<Capture>, String> {
     leave_other_spaces(app, &zone);
 
     let restored = restores_window(was_visible, image.is_err());
-    let shown = if restored { show_main(app) } else { Ok(()) };
-    let capture = image.and_then(|image| image.map(|image| store(app, &image)).transpose());
-    if !restored && restores_window(was_visible, capture.is_err()) {
-        let _ = show_main(app);
+    let mut shown = if restored { show_main(app) } else { Ok(()) };
+    let Some(image) = image? else {
+        return shown.map(|()| None).map_err(|e| e.to_string());
+    };
+    let saved = store(app, &image);
+    if !restored && needs_notice(&saved) {
+        shown = show_main(app);
     }
-    let capture = capture?;
-    shown.map_err(|e| e.to_string())?;
-    Ok(capture)
+    finish(saved, shown).map(Some)
 }
 
-/// Si estaba oculta, la ventana solo aparece para mostrar un error.
+/// Si estaba oculta, la ventana solo aparece si hay algo que avisar.
 fn restores_window(was_visible: bool, failed: bool) -> bool {
     was_visible || failed
 }
