@@ -41,6 +41,7 @@ struct Writer {
     video: Retained<AVAssetWriterInput>,
     /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
     last: Option<(CFRetained<CMSampleBuffer>, CMTime)>,
+    /// Ya no recibe cuadros: se detuvo o falló.
     finished: bool,
 }
 
@@ -62,7 +63,10 @@ define_class!(
             kind: SCStreamOutputType,
         ) {
             if kind == SCStreamOutputType::Screen {
-                self.ivars().writer.lock().unwrap().add_frame(sample);
+                let failed = self.ivars().writer.lock().unwrap().add_frame(sample).err();
+                if let Some(reason) = failed {
+                    (self.ivars().on_interrupted)(reason);
+                }
             }
         }
     }
@@ -103,37 +107,53 @@ impl Writer {
         }
     }
 
-    fn add_frame(&mut self, sample: &CMSampleBuffer) {
+    /// Falla una sola vez, por ejemplo con el disco lleno: después ignora los cuadros.
+    fn add_frame(&mut self, sample: &CMSampleBuffer) -> Result<(), String> {
         // SAFETY: el cuadro es válido durante la llamada y `Mutex` evita que dos hilos escriban.
         unsafe {
             // Sin imagen, avisa que la pantalla no cambió.
             if self.finished || !sample.is_valid() || sample.image_buffer().is_none() {
-                return;
+                return Ok(());
+            }
+            // Si el codificador no da abasto se saltea el cuadro: el anterior dura más.
+            if !self.video.isReadyForMoreMediaData() {
+                if self.writer.status() == AVAssetWriterStatus::Failed {
+                    self.finished = true;
+                    return Err(writer_error(&self.writer));
+                }
+                return Ok(());
             }
             let time = sample.presentation_time_stamp();
             if self.last.is_none() {
                 self.writer.startSessionAtSourceTime(time);
             }
-            // Si el codificador no da abasto se saltea el cuadro: el anterior dura más.
-            if self.video.isReadyForMoreMediaData() && self.video.appendSampleBuffer(sample) {
-                self.last = Some((CFRetained::retain(NonNull::from(sample)), time));
+            if !self.video.appendSampleBuffer(sample) {
+                self.finished = true;
+                return Err(writer_error(&self.writer));
             }
+            self.last = Some((CFRetained::retain(NonNull::from(sample)), time));
+            Ok(())
         }
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    /// `false` si no llegó ningún cuadro.
+    fn finish(&mut self) -> Result<bool, String> {
         self.finished = true;
         // SAFETY: ya no entran cuadros y se llama una sola vez, porque `stop` consume la sesión.
         unsafe {
+            // Con el video fallado, AVAssetWriter cierra la app si se lo intenta terminar.
+            if self.writer.status() != AVAssetWriterStatus::Writing {
+                return Err(writer_error(&self.writer));
+            }
             let Some((sample, last)) = self.last.take() else {
                 self.writer.cancelWriting();
-                return Err("no llegó ninguna imagen de la pantalla".into());
+                return Ok(false);
             };
             let end = CMClock::host_time_clock().time();
             let frame = CMTime::new(1, FRAME_RATE as i32);
             // Se repite el último cuadro para que el video dure hasta que se detuvo.
             let repeat = end.subtract(frame);
-            if repeat.seconds() > last.seconds() {
+            if repeat.seconds() > last.seconds() && self.video.isReadyForMoreMediaData() {
                 self.repeat(&sample, repeat, frame);
             }
             self.video.markAsFinished();
@@ -147,7 +167,7 @@ impl Writer {
                 .recv_timeout(TIMEOUT)
                 .map_err(|_| "el sistema tardó demasiado en cerrar el video")?;
             if self.writer.status() == AVAssetWriterStatus::Completed {
-                Ok(())
+                Ok(true)
             } else {
                 Err(writer_error(&self.writer))
             }
@@ -237,7 +257,8 @@ pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result
 }
 
 impl Session {
-    pub fn stop(self) -> Result<(), String> {
+    /// `false` si no llegó a grabar nada.
+    pub fn stop(self) -> Result<bool, String> {
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
         // SAFETY: el aviso vive hasta que el sistema lo llama.
         let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });

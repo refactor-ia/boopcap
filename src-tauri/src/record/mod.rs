@@ -113,7 +113,11 @@ pub fn finish(app: &AppHandle, interrupted: Option<String>) {
     let Some(active) = recorder.active.lock().unwrap().take() else {
         return;
     };
-    let result = notice(&active.path, active.session.stop(), interrupted);
+    let stopped = active.session.stop();
+    if stopped == Ok(false) {
+        let _ = fs::remove_file(&active.path);
+    }
+    let result = notice(&active.path, stopped, interrupted);
     drop(turn);
     background::update_recording(app);
     if result.is_err() {
@@ -124,13 +128,17 @@ pub fn finish(app: &AppHandle, interrupted: Option<String>) {
 
 fn notice(
     path: &Path,
-    stopped: Result<(), String>,
+    stopped: Result<bool, String>,
     interrupted: Option<String>,
 ) -> Result<String, String> {
     let path = path.display();
     match (stopped, interrupted) {
-        (Ok(()), None) => Ok(format!("Grabación guardada en {path}")),
-        (Ok(()), Some(reason)) => Err(format!(
+        (Ok(false), None) => {
+            Err("Se detuvo antes de que llegara la primera imagen: no hay video.".into())
+        }
+        (Ok(false), Some(reason)) => Err(format!("No se pudo grabar: {reason}")),
+        (Ok(true), None) => Ok(format!("Grabación guardada en {path}")),
+        (Ok(true), Some(reason)) => Err(format!(
             "La grabación se cortó: {reason}. Lo grabado hasta ahí quedó en {path}"
         )),
         (Err(e), _) => Err(format!(
@@ -217,17 +225,19 @@ mod tests {
         thread::sleep(std::time::Duration::from_secs(
             var("BOOPCAP_SECONDS").parse().unwrap(),
         ));
-        session.stop().unwrap();
+        assert!(session.stop().unwrap());
         assert!(fs::metadata(&path).unwrap().len() > 1000);
     }
 
     #[test]
     fn avisa_si_se_corto_o_si_no_se_pudo_cerrar() {
         let path = Path::new("a.mp4");
-        assert!(notice(path, Ok(()), None).is_ok());
-        let cut = notice(path, Ok(()), Some("se desconectó".into())).unwrap_err();
+        assert!(notice(path, Ok(true), None).is_ok());
+        let cut = notice(path, Ok(true), Some("se desconectó".into())).unwrap_err();
         assert!(cut.contains("se desconectó") && cut.contains("quedó en a.mp4"));
         let failed = notice(path, Err("disco lleno".into()), None).unwrap_err();
         assert!(failed.contains("disco lleno"));
+        let empty = notice(path, Ok(false), None).unwrap_err();
+        assert!(empty.contains("no hay video") && !empty.contains("a.mp4"));
     }
 }

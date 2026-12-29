@@ -124,12 +124,12 @@ impl Capture {
         Ok(())
     }
 
-    fn finish(&mut self) -> Result<(), String> {
+    /// `false` si no llegó ningún cuadro.
+    fn finish(&mut self) -> Result<bool, String> {
         let mut encoder = self.encoder.take().ok_or("el video ya estaba cerrado")?;
-        let last = self
-            .last
-            .take()
-            .ok_or("no llegó ninguna imagen de la pantalla")?;
+        let Some(last) = self.last.take() else {
+            return Ok(false);
+        };
         // Se repite el último cuadro para que el video dure hasta que se detuvo.
         let idle = (last.received.elapsed().as_nanos() / 100) as i64 - FRAME_TIME;
         let repeated = if idle > 0 {
@@ -138,7 +138,11 @@ impl Capture {
             Ok(())
         };
         // Aunque falle el último cuadro, cerrar el archivo salva lo anterior.
-        encoder.finish().and(repeated).map_err(|e| e.message())
+        encoder
+            .finish()
+            .and(repeated)
+            .map(|()| true)
+            .map_err(|e| e.message())
     }
 }
 
@@ -274,7 +278,8 @@ pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result
 }
 
 impl Session {
-    pub fn stop(self) -> Result<(), String> {
+    /// `false` si no llegó a grabar nada.
+    pub fn stop(self) -> Result<bool, String> {
         let capture = self.control.callback();
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
         let _ = self.control.stop();
