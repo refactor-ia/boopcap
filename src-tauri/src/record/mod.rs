@@ -183,12 +183,19 @@ impl Recorder {
     /// Suma a la grabación en curso la cámara que se acaba de mostrar.
     #[cfg(target_os = "macos")]
     pub fn camera_shown(&self) -> Result<(), String> {
+        // Sin permiso no se puede estar grabando, y consultar las ventanas haría que macOS lo pida.
+        if !objc2_core_graphics::CGPreflightScreenCaptureAccess() {
+            return Ok(());
+        }
+        // Va antes de tomar el turno, para no demorar la salida. Se espera aunque no se esté
+        // grabando: la grabación puede empezar mientras tanto, sin conocer la ventana.
+        let listed = platform::wait_for_camera();
         let _turn = self.turn.lock().unwrap();
         let update = {
             let active = self.active.lock().unwrap();
             active.as_ref().and_then(|a| a.session.camera_update())
         };
-        update.map_or(Ok(()), |update| update())
+        update.map_or(Ok(()), |update| listed.and_then(|()| update()))
     }
 }
 

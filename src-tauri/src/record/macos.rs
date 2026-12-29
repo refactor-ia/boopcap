@@ -481,17 +481,9 @@ impl Session {
         let stream = self.stream.clone();
         let display = self.display?;
         Some(move || {
-            let limit = Instant::now() + CAMERA_WAIT;
             // SAFETY: el aviso vive hasta que el sistema lo llama.
             unsafe {
-                let mut content = shareable_content()?;
-                while camera_windows(&content).is_empty() {
-                    if Instant::now() > limit {
-                        return Err("macOS no encontró la ventana de la cámara".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                    content = shareable_content()?;
-                }
+                let content = shareable_content()?;
                 let filter = display_filter(&content, display)?;
                 wait(|done| stream.updateContentFilter_completionHandler(&filter, Some(done)))
             }
@@ -505,6 +497,22 @@ impl Session {
         let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
         drop(self.microphone);
         self.output.ivars().writer.lock().unwrap().finish()
+    }
+}
+
+/// Una ventana recién abierta tarda un momento en figurar en la lista del sistema.
+pub fn wait_for_camera() -> Result<(), String> {
+    let limit = Instant::now() + CAMERA_WAIT;
+    loop {
+        let content = shareable_content()?;
+        // SAFETY: la lista no cambia después de creada.
+        if !unsafe { camera_windows(&content) }.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > limit {
+            return Err("macOS no encontró la ventana de la cámara".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
