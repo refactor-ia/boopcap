@@ -9,11 +9,13 @@ use std::{
     time::Instant,
 };
 
+use serde::Deserialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     background::{self, MAIN},
     capture::ensure_permission,
+    zone::{self, Rect},
 };
 
 #[cfg(target_os = "macos")]
@@ -24,6 +26,26 @@ mod platform;
 mod platform;
 
 pub const FRAME_RATE: u32 = 30;
+
+const BUSY: &str = "Ya hay una grabación en curso.";
+
+/// Lo que se graba.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Source {
+    Monitor {
+        id: u32,
+    },
+    Window {
+        id: u32,
+    },
+    /// Parte de una pantalla, en píxeles. Se elige con `record_zone`.
+    #[serde(skip)]
+    Zone {
+        monitor: u32,
+        rect: Rect,
+    },
+}
 
 /// Avisa que el sistema cortó la grabación, por ejemplo al desconectar la pantalla.
 type OnInterrupted = Box<dyn Fn(String) + Send + Sync>;
@@ -46,11 +68,36 @@ struct Active {
 pub fn start_recording(
     app: AppHandle,
     recorder: State<Recorder>,
-    monitor: u32,
+    source: Source,
 ) -> Result<(), String> {
+    start(&app, &recorder, source)
+}
+
+/// Si se cancela la selección, no graba.
+#[tauri::command(async)]
+pub fn record_zone(app: AppHandle, recorder: State<Recorder>) -> Result<(), String> {
+    if recorder.is_recording() {
+        return Err(BUSY.into());
+    }
+    let Some((monitor, rect)) = zone::pick_region(&app)? else {
+        return Ok(());
+    };
+    // H.264 necesita medidas pares: se pierde un píxel en vez de deformar la imagen.
+    let rect = Rect {
+        width: rect.width & !1,
+        height: rect.height & !1,
+        ..rect
+    };
+    if rect.width == 0 || rect.height == 0 {
+        return Err("La zona es demasiado chica para grabarla.".into());
+    }
+    start(&app, &recorder, Source::Zone { monitor, rect })
+}
+
+fn start(app: &AppHandle, recorder: &Recorder, source: Source) -> Result<(), String> {
     let turn = recorder.turn.lock().unwrap();
     if recorder.is_recording() {
-        return Err("Ya hay una grabación en curso.".into());
+        return Err(BUSY.into());
     }
     ensure_permission()?;
     let dir = app
@@ -70,7 +117,7 @@ pub fn start_recording(
             thread::spawn(move || finish(&app, Some(reason)));
         })
     };
-    let session = platform::start(monitor, &path, interrupted).inspect_err(|_| {
+    let session = platform::start(source, &path, interrupted).inspect_err(|_| {
         let _ = fs::remove_file(&path);
     })?;
     *recorder.active.lock().unwrap() = Some(Active {
@@ -80,7 +127,7 @@ pub fn start_recording(
     });
     // Al salir, el hilo principal espera el turno: no se lo puede retener mientras se lo usa.
     drop(turn);
-    background::update_recording(&app);
+    background::update_recording(app);
     let _ = app.emit_to(MAIN, "recording-started", ());
     Ok(())
 }
@@ -209,17 +256,33 @@ mod tests {
     }
 
     /// Graba de verdad: necesita el permiso y deja el video para revisarlo.
-    /// `BOOPCAP_MONITOR=<id> BOOPCAP_SECONDS=5 BOOPCAP_OUT=a.mp4 cargo test -- --ignored graba`
+    /// Con `BOOPCAP_RECT=x,y,ancho,alto` graba esa zona de la pantalla.
+    /// `BOOPCAP_SOURCE='{"type":"monitor","id":1}' BOOPCAP_SECONDS=5 BOOPCAP_OUT=a.mp4 cargo test -- --ignored graba`
     #[test]
     #[ignore = "necesita una pantalla y permiso de grabación"]
     fn graba_una_pantalla_real() {
         let var = |name| std::env::var(name).unwrap();
         let path = PathBuf::from(var("BOOPCAP_OUT"));
         fs::write(&path, "").unwrap();
+        // Inicia el servicio gráfico de Mac, que en la app ya inició Tauri.
+        xcap::Monitor::all().unwrap();
+        let mut source = serde_json::from_str(&var("BOOPCAP_SOURCE")).unwrap();
+        if let (Ok(rect), Source::Monitor { id }) = (std::env::var("BOOPCAP_RECT"), source) {
+            let side: Vec<u32> = rect.split(',').map(|n| n.parse().unwrap()).collect();
+            source = Source::Zone {
+                monitor: id,
+                rect: Rect {
+                    x: side[0],
+                    y: side[1],
+                    width: side[2],
+                    height: side[3],
+                },
+            };
+        }
         let session = platform::start(
-            var("BOOPCAP_MONITOR").parse().unwrap(),
+            source,
             &path,
-            Box::new(|reason| panic!("{reason}")),
+            Box::new(|reason| eprintln!("cortada: {reason}")),
         )
         .unwrap();
         thread::sleep(std::time::Duration::from_secs(

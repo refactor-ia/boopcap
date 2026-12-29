@@ -30,6 +30,7 @@ pub fn run() {
             zone::zone_event,
             background::shortcut_status,
             record::start_recording,
+            record::record_zone,
             record::stop_recording,
             record::recording_elapsed,
         ])

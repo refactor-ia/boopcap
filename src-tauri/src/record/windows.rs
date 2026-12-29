@@ -20,12 +20,17 @@ use windows_capture::{
     monitor::Monitor,
     settings::{
         ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
-        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+        GraphicsCaptureItemType, MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
     },
+    window::Window,
 };
-use xcap::image::{ImageBuffer, Rgba, imageops::thumbnail};
+use xcap::image::{
+    ImageBuffer, Rgba, RgbaImage,
+    imageops::{replace, thumbnail},
+};
 
-use super::{FRAME_RATE, OnInterrupted, bitrate, video_size};
+use super::{FRAME_RATE, OnInterrupted, Source, bitrate, video_size};
+use crate::zone::Rect;
 
 type AnyError = Box<dyn Error + Send + Sync>;
 
@@ -40,14 +45,25 @@ struct Flags {
     path: PathBuf,
     width: u32,
     height: u32,
+    area: Area,
     on_interrupted: Arc<OnInterrupted>,
+}
+
+/// Qué parte de cada cuadro va al video.
+#[derive(Clone, Copy)]
+enum Area {
+    Full,
+    /// Todo el cuadro, aunque cambie de tamaño.
+    Resizable,
+    Part(Rect),
 }
 
 struct Capture {
     encoder: Option<Encoder>,
-    /// Tamaño de la pantalla al empezar.
+    /// Tamaño de la pantalla o ventana al empezar.
     width: u32,
     height: u32,
+    area: Area,
     /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
     last: Option<Last>,
     on_interrupted: Arc<OnInterrupted>,
@@ -68,13 +84,18 @@ impl GraphicsCaptureApiHandler for Capture {
             path,
             width,
             height,
+            area,
             on_interrupted,
         } = ctx.flags;
-        let (video_width, video_height) = video_size(width, height);
+        let (video_width, video_height) = match area {
+            Area::Part(rect) => video_size(rect.width, rect.height),
+            _ => video_size(width, height),
+        };
         Ok(Self {
             encoder: Some(Encoder::new(&path, video_width, video_height)?),
             width,
             height,
+            area,
             last: None,
             on_interrupted,
         })
@@ -93,7 +114,7 @@ impl GraphicsCaptureApiHandler for Capture {
     }
 
     fn on_closed(&mut self) -> Result<(), AnyError> {
-        (self.on_interrupted)("la pantalla dejó de estar disponible".into());
+        (self.on_interrupted)("lo que se grababa dejó de estar disponible".into());
         Ok(())
     }
 }
@@ -103,15 +124,31 @@ impl Capture {
         let Some(encoder) = &mut self.encoder else {
             return Ok(());
         };
-        if (frame.width(), frame.height()) != (self.width, self.height) {
+        let (width, height) = (frame.width(), frame.height());
+        let resizable = matches!(self.area, Area::Resizable);
+        if !resizable && (width, height) != (self.width, self.height) {
             return Err("cambió la resolución de la pantalla".into());
         }
+        let rect = match self.area {
+            Area::Part(rect) => rect,
+            // Con medidas pares no hace falta reescalar.
+            _ => Rect {
+                x: 0,
+                y: 0,
+                width: width & !1,
+                height: height & !1,
+            },
+        };
+        if rect.width == 0 || rect.height == 0 {
+            return Ok(());
+        }
         let time = frame.timestamp()?.Duration;
-        let buffer = frame.buffer()?;
+        let (right, bottom) = (rect.x + rect.width, rect.y + rect.height);
+        let buffer = frame.buffer_crop(rect.x, rect.y, right, bottom)?;
         let mut packed = Vec::new();
         let pixels = fit(
             buffer.as_nopadding_buffer(&mut packed),
-            (self.width, self.height),
+            (rect.width, rect.height),
             (encoder.width, encoder.height),
         )
         .into_owned();
@@ -146,7 +183,8 @@ impl Capture {
     }
 }
 
-/// Lleva la imagen al tamaño del video. Son 4 bytes por píxel.
+/// Lleva la imagen al tamaño del video sin deformarla: lo que sobra queda negro. Son 4 bytes por
+/// píxel.
 fn fit(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Cow<'_, [u8]> {
     if from == to {
         return Cow::Borrowed(pixels);
@@ -154,7 +192,19 @@ fn fit(pixels: &[u8], from: (u32, u32), to: (u32, u32)) -> Cow<'_, [u8]> {
     // El orden de los colores no importa para achicar.
     let image = ImageBuffer::<Rgba<u8>, _>::from_raw(from.0, from.1, pixels)
         .expect("la imagen mide lo que dice el sistema");
-    Cow::Owned(thumbnail(&image, to.0, to.1).into_raw())
+    let scale = (f64::from(to.0) / f64::from(from.0))
+        .min(f64::from(to.1) / f64::from(from.1))
+        .min(1.0);
+    let side = |from: u32, to: u32| ((f64::from(from) * scale).round() as u32).clamp(1, to);
+    let small = thumbnail(&image, side(from.0, to.0), side(from.1, to.1));
+    if small.dimensions() == to {
+        return Cow::Owned(small.into_raw());
+    }
+    let mut full = RgbaImage::from_pixel(to.0, to.1, Rgba([0, 0, 0, 255]));
+    let left = (to.0 - small.width()) / 2;
+    let top = (to.1 - small.height()) / 2;
+    replace(&mut full, &small, left.into(), top.into());
+    Cow::Owned(full.into_raw())
 }
 
 /// Codifica H.264 en un MP4. `write` espera si el codificador no da abasto, así que los cuadros
@@ -248,17 +298,52 @@ unsafe fn video_type(format: &GUID, width: u32, height: u32) -> WinResult<IMFMed
     }
 }
 
-pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result<Session, String> {
+pub fn start(
+    source: Source,
+    path: &Path,
+    on_interrupted: OnInterrupted,
+) -> Result<Session, String> {
+    let (id, area) = match source {
+        Source::Window { id } => {
+            // `xcap` usa como identificador los 32 bits bajos del `HWND`.
+            let window = Window::enumerate()
+                .map_err(|e| format!("No se pudieron listar las ventanas: {e}"))?
+                .into_iter()
+                .find(|w| w.as_raw_hwnd() as usize as u32 == id)
+                .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?;
+            return capture(window, Area::Resizable, path, on_interrupted);
+        }
+        Source::Monitor { id } => (id, Area::Full),
+        Source::Zone { monitor, rect } => (monitor, Area::Part(rect)),
+    };
     let monitor = Monitor::enumerate()
         .map_err(|e| format!("No se pudieron listar las pantallas: {e}"))?
         .into_iter()
         // `xcap` usa como identificador los 32 bits bajos del `HMONITOR`.
-        .find(|m| m.as_raw_hmonitor() as usize as u32 == monitor)
+        .find(|m| m.as_raw_hmonitor() as usize as u32 == id)
         .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
-    let width = monitor.width().map_err(|e| e.to_string())?;
-    let height = monitor.height().map_err(|e| e.to_string())?;
+    capture(monitor, area, path, on_interrupted)
+}
+
+fn capture<T>(
+    item: T,
+    area: Area,
+    path: &Path,
+    on_interrupted: OnInterrupted,
+) -> Result<Session, String>
+where
+    T: TryInto<GraphicsCaptureItemType, Error = windows::core::Error> + Copy + Send + 'static,
+{
+    let failed = |e: windows::core::Error| format!("No se pudo empezar a grabar: {e}");
+    // El tamaño que informa la captura, que en una ventana no siempre es el de su borde.
+    let size = match item.try_into().map_err(failed)? {
+        GraphicsCaptureItemType::Monitor((item, _)) => item.Size(),
+        GraphicsCaptureItemType::Window((item, _)) => item.Size(),
+        GraphicsCaptureItemType::Unknown((item, _)) => item.Size(),
+    }
+    .map_err(failed)?;
     let settings = Settings::new(
-        monitor,
+        item,
         CursorCaptureSettings::WithCursor,
         DrawBorderSettings::Default,
         SecondaryWindowSettings::Default,
@@ -267,8 +352,9 @@ pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result
         ColorFormat::Bgra8,
         Flags {
             path: path.to_owned(),
-            width,
-            height,
+            width: size.Width as u32,
+            height: size.Height as u32,
+            area,
             on_interrupted: Arc::new(on_interrupted),
         },
     );
@@ -355,6 +441,14 @@ mod tests {
         assert!(column[180] < 50, "abajo: {}", column[180]);
         assert!((last - 30_000_000).abs() < FRAME_TIME, "último: {last}");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn una_ventana_que_cambia_de_forma_no_se_deforma() {
+        let pixels = [255; 4 * 2 * 4];
+        let fitted = fit(&pixels, (4, 2), (4, 4));
+        let rows: Vec<u8> = fitted.chunks(16).map(|row| row[0]).collect();
+        assert_eq!(rows, [0, 255, 255, 0]);
     }
 
     #[test]
