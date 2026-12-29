@@ -15,7 +15,7 @@ Issue: refactor-ia/boopcap#1.
 
 - [x] T1 — C1 a C4: `.github/workflows/ci.yml` — PR #8, commit ab799fb
 - [x] T2 — C5: reintentos de red — PR #9, commit 83102e4
-- [ ] T3 — C6: app sin optimización final — rama `ci/1-app-sin-lto`
+- [x] T3 — C6: app sin optimización final — PR #10, commit 153a1ad
 
 ## Log
 
@@ -29,3 +29,5 @@ Issue: refactor-ia/boopcap#1.
 - L8 — La primera corrida de `main` (52604103451, `ab799fb`) falló al compilar en Mac: la máquina perdió la red y Cargo agotó sus reintentos al bajar una dependencia. En la misma máquina también falló la descarga de la caché. No fue el código.
 - L9 — Desde que empieza a compilar `boopcap` hasta el final, la app de Mac tardó 5 min 14 s (`83102e4`), 4 min 12 s (`041cbbe`) y 7 min 37 s (`3da5b24`). Esa parte incluye la optimización final, se repite en cada corrida y la caché no la evita.
 - L10 — Medido en la Mac de desarrollo (Apple Silicon) sobre `7c1c6ea`, una vez por caso. Desde cero: 67 s con la optimización final y 25 s sin ella. Con las dependencias ya compiladas: 45 s y 7 s. En las máquinas de GitHub falta medirlo.
+- L11 — T3 (2026-12-29): repetida sobre el mismo commit y con caché, la corrida 52619198281 (`153a1ad`) tardó unos 5 minutos en total. App en Mac: 4 min 43 s; tests en Mac: 4 min 59 s. Una sola medición, en el mejor caso.
+- L12 — El CI no compila con el perfil de publicación. Antes de publicar una versión hay que compilarla con la optimización completa. Compiló así en la Mac de desarrollo sobre `153a1ad`.
