@@ -4,5 +4,7 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Boopcap usa el micrófono para grabar tu voz en los videos.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>Boopcap usa la cámara para mostrarte en los videos.</string>
 </dict>
 </plist>

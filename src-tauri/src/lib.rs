@@ -1,4 +1,5 @@
 mod background;
+mod camera;
 mod capture;
 mod record;
 mod zone;
@@ -25,6 +26,8 @@ pub fn run() {
             capture::list_sources,
             capture::capture_monitor,
             capture::capture_window,
+            camera::camera_visible,
+            camera::show_camera,
             zone::capture_zone,
             zone::zone_image,
             zone::zone_event,
@@ -41,13 +44,10 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 record::finish(app, None);
             }
-            // Clic en el ícono del Dock.
+            // Clic en el ícono del Dock. No alcanza con mirar si hay ventanas: la cámara puede ser la
+            // única.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } = event
-            {
+            if let tauri::RunEvent::Reopen { .. } = event {
                 background::open(app);
             }
         });

@@ -27,7 +27,7 @@ use super::{
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
     video_size,
 };
-use crate::zone::Rect;
+use crate::{camera, zone::Rect};
 
 #[path = "macos_audio.rs"]
 mod audio;
@@ -36,8 +36,13 @@ pub use audio::ensure_microphone;
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Lo que puede tardar en figurar una ventana recién abierta.
+const CAMERA_WAIT: Duration = Duration::from_secs(2);
+
 pub struct Session {
     stream: Retained<SCStream>,
+    /// Vacío si se graba una ventana.
+    display: Option<u32>,
     output: Retained<Output>,
     microphone: Option<audio::Microphone>,
 }
@@ -394,6 +399,7 @@ pub fn start(
             .map_err(|e| format!("No se pudo empezar a grabar: {e}"))?;
         Ok(Session {
             stream,
+            display: source.display(),
             output,
             microphone,
         })
@@ -410,20 +416,35 @@ unsafe fn display_filter(
             .iter()
             .find(|d| d.displayID() == id)
             .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
-        // Boopcap no sale en el video.
+        // De Boopcap solo sale la cámara.
         let own = content
             .applications()
             .iter()
             .filter(|a| a.processID() == std::process::id() as i32)
             .collect::<Vec<_>>();
+        let camera = camera_windows(content);
         Ok(
             SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
                 SCContentFilter::alloc(),
                 &display,
                 &NSArray::from_retained_slice(&own),
-                &NSArray::new(),
+                &NSArray::from_retained_slice(&camera),
             ),
         )
+    }
+}
+
+unsafe fn camera_windows(content: &SCShareableContent) -> Vec<Retained<SCWindow>> {
+    unsafe {
+        content
+            .windows()
+            .iter()
+            .filter(|w| {
+                w.owningApplication()
+                    .is_some_and(|a| a.processID() == std::process::id() as i32)
+                    && w.title().is_some_and(|t| t.to_string() == camera::TITLE)
+            })
+            .collect()
     }
 }
 
@@ -453,6 +474,22 @@ fn to_points(rect: Rect, scale: f64) -> CGRect {
 }
 
 impl Session {
+    /// El filtro solo conoce las ventanas que había al empezar: si la cámara se muestra después,
+    /// hay que sumarla. Devuelve la tarea para poder hacerla sin retener la sesión. De una ventana
+    /// no hay nada que actualizar.
+    pub fn camera_update(&self) -> Option<impl FnOnce() -> Result<(), String> + use<>> {
+        let stream = self.stream.clone();
+        let display = self.display?;
+        Some(move || {
+            // SAFETY: el aviso vive hasta que el sistema lo llama.
+            unsafe {
+                let content = shareable_content()?;
+                let filter = display_filter(&content, display)?;
+                wait(|done| stream.updateContentFilter_completionHandler(&filter, Some(done)))
+            }
+        })
+    }
+
     /// `false` si no llegó a grabar nada.
     pub fn stop(self) -> Result<bool, String> {
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
@@ -460,6 +497,22 @@ impl Session {
         let _ = wait(|done| unsafe { self.stream.stopCaptureWithCompletionHandler(Some(done)) });
         drop(self.microphone);
         self.output.ivars().writer.lock().unwrap().finish()
+    }
+}
+
+/// Una ventana recién abierta tarda un momento en figurar en la lista del sistema.
+pub fn wait_for_camera() -> Result<(), String> {
+    let limit = Instant::now() + CAMERA_WAIT;
+    loop {
+        let content = shareable_content()?;
+        // SAFETY: la lista no cambia después de creada.
+        if !unsafe { camera_windows(&content) }.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() > limit {
+            return Err("macOS no encontró la ventana de la cámara".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -14,6 +14,7 @@
   let recorded = $state<number>();
   let stopping = $state(false);
   let audio = $state({ microphone: true, system: false });
+  let camera = $state(false);
   let shortcut = $state<{ keys: string; available: boolean }>();
 
   async function run(action: () => Promise<void>) {
@@ -44,6 +45,15 @@
     run(() => invoke("start_recording", { source: { type, id }, audio }));
   const recordZone = () => run(() => invoke("record_zone", { audio }));
 
+  const toggleCamera = () =>
+    run(async () => {
+      try {
+        await invoke("show_camera", { visible: camera });
+      } finally {
+        camera = await invoke<boolean>("camera_visible");
+      }
+    });
+
   // El resultado llega con el evento `recording-finished`.
   function stopRecording() {
     stopping = true;
@@ -61,6 +71,7 @@
   onMount(() => {
     refresh();
     updateRecorded();
+    invoke<boolean>("camera_visible").then((visible) => (camera = visible));
     const timer = setInterval(() => {
       if (recorded !== undefined) updateRecorded();
     }, 1000);
@@ -72,6 +83,7 @@
         message = payload.Ok ?? "";
       }),
     );
+    const unlistenCamera = listen("camera-closed", () => (camera = false));
     const unlistenStarted = listen("recording-started", updateRecorded);
     const unlistenFinished = listen<{ Ok: string } | { Err: string }>(
       "recording-finished",
@@ -84,7 +96,7 @@
     );
     return () => {
       clearInterval(timer);
-      for (const pending of [unlisten, unlistenStarted, unlistenFinished]) {
+      for (const pending of [unlisten, unlistenCamera, unlistenStarted, unlistenFinished]) {
         pending.then((stop) => stop());
       }
     };
@@ -125,6 +137,16 @@
     <label><input type="checkbox" bind:checked={audio.microphone} /> Micrófono</label>
     <label><input type="checkbox" bind:checked={audio.system} /> Audio del sistema</label>
   </fieldset>
+  <label>
+    <input type="checkbox" bind:checked={camera} disabled={busy} onchange={toggleCamera} />
+    Mostrar la cámara
+  </label>
+  {#if camera}
+    <p>
+      Arrastrá la burbuja a donde quieras. Sale al grabar la pantalla o una zona que la incluya, pero
+      no al grabar una ventana.
+    </p>
+  {/if}
 
   <h2>Pantallas</h2>
   <ul>
