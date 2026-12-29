@@ -9,7 +9,8 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - S3 — Captura de una zona elegida con el mouse.
 - S4 — Atajo global e ícono en la barra del sistema.
 - S5 — Aviso claro si falta el permiso de grabación de pantalla en Mac; no guarda una imagen vacía.
-- S6 — Las tres capturas funcionan en Mac y Windows, con dos monitores y escalas distintas.
+- S6 — Las tres capturas funcionan en Mac, con dos monitores y escalas distintas. En Windows, el código compila y pasa los tests en CI; la prueba en una PC real queda afuera (L14).
+- S7 — Si falla la escritura del PNG, no queda un archivo incompleto y la imagen se copia igual al portapapeles. Si la captura se guardó pero falló el portapapeles o la vuelta de la ventana, la persona se entera de que está guardada y de qué falló, aunque Boopcap estuviera oculto.
 
 ## Tasks
 
@@ -17,8 +18,9 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - [x] T2 — S2: pantalla completa y ventana — rama `feat/1-captura-pantalla-ventana`
 - [x] T3 — S3: zona — rama `feat/1-captura-zona`
 - [x] T4 — S4: atajo global e ícono, y zona sobre apps en pantalla completa en Mac — rama `feat/1-atajo-icono`
-- [ ] T5 — S5: permiso en Mac — aviso incluido en T2; falta probar el caso sin permiso
-- [ ] T6 — S6: prueba manual en Mac y Windows
+- [x] T5 — S5: permiso en Mac — incluido en T2, comprobado en L13
+- [ ] T6 — S6: revisión con Cortex y evidencia de los PR #4, #5 y #6 (L14)
+- [ ] T7 — S7: corregir los hallazgos de la revisión con Cortex (L15)
 
 ## Log
 
@@ -34,3 +36,7 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 - L10 — Atajo elegido por el agente: Cmd+Shift+2 en Mac y Ctrl+Shift+2 en Windows. Cerrar la ventana deja la app en la barra.
 - L11 — En Mac, la app sale del Dock mientras dura la selección de zona: macOS no deja poner ventanas comunes sobre una app en pantalla completa.
 - L12 — Juan probó T4 en su Mac (2026-12-29): el permiso se conservó al recompilar con firma; atajo, captura sobre pantalla completa, cierre e ícono, bien. Al cancelar con Escape quedó en su gestor de ventanas; lo atribuye al gestor y lo da por bueno. Sin investigar.
+- L13 — T5 (2026-12-29): con el permiso rechazado por macOS (14:51:33 a 14:51:54), Juan vio el aviso y no se guardó ninguna imagen en `Imágenes/Boopcap`.
+- L14 — Juan (2026-12-29): "suma al workflow tirarle cortex con las skills que hagan falta como un plus de seguridad. Sin eso no considero mergeable un pr. Además evidencia, necesito evidencia tangible de que esta ok lo que estamos mandando ... esto esta en la skill de maintainer delivery. Sin eso no esta listo. 1. si pasa lo que te pido arriba mergeas. 2. windows afuera mejor. Dependemos de las pruebas y no tengo una acá para hacerlo."
+- L15 — Revisión con Cortex de los PR #4 (`f43da1c`), #5 (`6c13f59`) y #6 (`b46b037`): sin defectos de código que bloqueen. Se corrigen en T7: PNG incompleto con el disco lleno, falla silenciosa del portapapeles con la ventana oculta y captura guardada que parece fallida. Quedan anotados: dos copias abiertas en Windows, permiso quitado con la app abierta y pantalla desconectada durante la selección (los dos últimos, sin comprobar).
+- L16 — Las cuatro pantallas de Juan informan escala 2 (`NSScreen.backingScaleFactor`, 2026-12-29). La parte de S6 sobre escalas distintas sigue sin comprobar en un equipo real.
