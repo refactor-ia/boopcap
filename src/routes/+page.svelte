@@ -39,7 +39,9 @@
       message = (await invoke<string | null>(command, { id })) ?? "";
     });
 
-  const record = (monitor: number) => run(() => invoke("start_recording", { monitor }));
+  const record = (type: "monitor" | "window", id: number) =>
+    run(() => invoke("start_recording", { source: { type, id } }));
+  const recordZone = () => run(() => invoke("record_zone"));
 
   // El resultado llega con el evento `recording-finished`.
   function stopRecording() {
@@ -107,6 +109,7 @@
   {/if}
 
   <button disabled={busy} onclick={() => capture("capture_zone")}>Capturar zona</button>
+  <button disabled={busy || recorded !== undefined} onclick={recordZone}>Grabar zona</button>
   {#if shortcut?.available}
     <kbd>{shortcut.keys}</kbd>
   {:else if shortcut}
@@ -119,14 +122,14 @@
   <h2>Pantallas</h2>
   <ul>
     {#each sources.monitors as monitor (monitor.id)}
-      <li class="monitor">
+      <li>
         <button disabled={busy} onclick={() => capture("capture_monitor", monitor.id)}>
           {monitor.name}
         </button>
         <button
           disabled={busy || recorded !== undefined}
           aria-label="Grabar {monitor.name}"
-          onclick={() => record(monitor.id)}
+          onclick={() => record("monitor", monitor.id)}
         >
           Grabar
         </button>
@@ -140,6 +143,13 @@
       <li>
         <button disabled={busy} onclick={() => capture("capture_window", window.id)}>
           {window.name}
+        </button>
+        <button
+          disabled={busy || recorded !== undefined}
+          aria-label="Grabar {window.name}"
+          onclick={() => record("window", window.id)}
+        >
+          Grabar
         </button>
       </li>
     {:else}
@@ -183,12 +193,12 @@
     text-align: left;
   }
 
-  .monitor {
+  li {
     display: flex;
     gap: 0.5rem;
   }
 
-  .monitor button:last-child {
+  li button:last-child {
     width: auto;
   }
 

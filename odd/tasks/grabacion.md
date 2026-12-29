@@ -14,7 +14,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 
 ## Tasks
 
-- [ ] T1 — S1, S6, S7: pantalla completa a MP4
+- [x] T1 — S1, S6, S7: pantalla completa a MP4
 - [ ] T2 — S2: ventana y zona
 - [ ] T3 — S3, S6: micrófono y audio del sistema
 - [ ] T4 — S4, S6: cámara en una burbuja
@@ -47,3 +47,8 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L8 — Corregido: detener y salir enseguida podía trabar la app, porque el hilo que detenía esperaba al principal y el principal esperaba a ese hilo. La revisión nativa respondió que este cambio no la requiere (riesgo medio).
 - L9 — Cortex con NAN (`glm5.4` y `deepseek-v4-flash`), sin BLOCKING. Corregido: detener antes del primer cuadro dejaba un archivo vacío; en Mac el disco lleno no se avisaba hasta detener, y agregar un cuadro con el codificador ocupado podía cerrar la app. Descartado con el código de `windows-capture`: si el codificador de Windows no arranca, el error sí llega.
 - L10 — Probado en Mac con un disco de 5 MB: el corte se detecta al llenarse, pero el MP4 no se abre. Queda para T5. Sin comprobar: cambio de resolución y permiso quitado a mitad de una grabación.
+- L11 — T1 mergeada en el PR 13 (`172034d`): CI en Mac y Windows, tres revisiones de Cortex sin BLOCKING y auditoría APTO. El codificador de Windows pasó su test en el CI. Probado después de L8: detener y salir casi a la vez cierra la app en menos de medio segundo y deja un video que se abre.
+- L12 — La ventana se graba aunque cambie de tamaño: entra completa, sin deformarse, y lo que sobra queda negro. El video conserva el tamaño del principio.
+- L13 — Medido en Mac con el grabador: zona de escala 1 y 2 con hasta 1 píxel de diferencia; ventana entera en las dos escalas. Al destruirse la ventana, macOS corta y Boopcap avisa. Si la app solo la esconde, el video sigue con la última imagen y sin aviso.
+- L14 — Cortex con NAN en T2: `deepseek-v4-flash` marcó como BLOCKING que `buffer_crop` recibe ancho y alto, y `glm5.4` sospechó que exige medidas pares. Descartado con el código de `windows-capture` 2.0.1: recibe coordenadas finales y no exige pares. Corregido en Windows: no empieza si la ventana está minimizada sin tamaño o si la zona ya no entra en la pantalla. Sin comprobar: qué queda en el video si se minimiza la ventana mientras graba.
+- L15 — "Grabar zona" probado completo en Mac con la app firmada, en las pantallas virtuales de escala 1 y 2: 4,01 s cada video y la zona correcta. El arrastre se simuló dentro de la página.

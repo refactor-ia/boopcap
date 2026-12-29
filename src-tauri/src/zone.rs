@@ -69,12 +69,19 @@ pub struct Selection {
     view_height: f64,
 }
 
-#[derive(Debug, PartialEq)]
-struct Rect {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Lo que se eligió: la imagen congelada y de dónde salió.
+struct Picked {
+    image: RgbaImage,
+    monitor: u32,
+    rect: Rect,
 }
 
 /// Devuelve el aviso para mostrar, o `None` si la persona canceló.
@@ -97,6 +104,28 @@ pub fn start(app: &AppHandle) {
 }
 
 fn capture(app: &AppHandle) -> Result<Option<String>, String> {
+    let (picked, restored, mut shown) = pick(app)?;
+    let Some(Picked { image, .. }) = picked else {
+        return shown.map(|()| None).map_err(|e| e.to_string());
+    };
+    let saved = store(app, &image);
+    if !restored && needs_notice(&saved) {
+        shown = show_main(app);
+    }
+    finish(saved, shown).map(Some)
+}
+
+/// Deja elegir una zona para grabarla. Devuelve la pantalla y el recorte en píxeles.
+pub fn pick_region(app: &AppHandle) -> Result<Option<(u32, Rect)>, String> {
+    let captures = app.state::<Captures>();
+    let _turn = captures.start().ok_or(BUSY)?;
+    let (picked, _, shown) = pick(app)?;
+    shown.map_err(|e| e.to_string())?;
+    Ok(picked.map(|p| (p.monitor, p.rect)))
+}
+
+/// Devuelve lo elegido, si la ventana principal volvió y si hubo un error al mostrarla.
+fn pick(app: &AppHandle) -> Result<(Option<Picked>, bool, tauri::Result<()>), String> {
     if let Err(error) = ensure_permission() {
         let _ = show_main(app);
         return Err(error);
@@ -109,23 +138,16 @@ fn capture(app: &AppHandle) -> Result<Option<String>, String> {
     let minimized = main.is_minimized().map_err(|e| e.to_string())?;
     let was_visible = !minimized && main.is_visible().map_err(|e| e.to_string())?;
 
-    let image = select_without(&main, minimized, app, &zone);
+    let picked = select_without(&main, minimized, app, &zone);
     // Pase lo que pase, se destapan las pantallas.
     close_overlays(app);
     *zone.session.lock().unwrap() = None;
     #[cfg(target_os = "macos")]
     leave_other_spaces(app, &zone);
 
-    let restored = restores_window(was_visible, image.is_err());
-    let mut shown = if restored { show_main(app) } else { Ok(()) };
-    let Some(image) = image? else {
-        return shown.map(|()| None).map_err(|e| e.to_string());
-    };
-    let saved = store(app, &image);
-    if !restored && needs_notice(&saved) {
-        shown = show_main(app);
-    }
-    finish(saved, shown).map(Some)
+    let restored = restores_window(was_visible, picked.is_err());
+    let shown = if restored { show_main(app) } else { Ok(()) };
+    Ok((picked?, restored, shown))
 }
 
 /// Si estaba oculta, la ventana solo aparece si hay algo que avisar.
@@ -145,7 +167,7 @@ fn select_without(
     minimized: bool,
     app: &AppHandle,
     zone: &Zone,
-) -> Result<Option<RgbaImage>, String> {
+) -> Result<Option<Picked>, String> {
     if !minimized {
         main.hide().map_err(|e| e.to_string())?;
     }
@@ -183,7 +205,7 @@ fn overlay_index(webview: &WebviewWindow) -> Option<usize> {
     webview.label().strip_prefix(LABEL_PREFIX)?.parse().ok()
 }
 
-fn select(app: &AppHandle, zone: &Zone) -> Result<Option<RgbaImage>, String> {
+fn select(app: &AppHandle, zone: &Zone) -> Result<Option<Picked>, String> {
     let monitors =
         Monitor::all().map_err(|e| format!("No se pudieron listar las pantallas: {e}"))?;
     if monitors.is_empty() {
@@ -212,7 +234,15 @@ fn select(app: &AppHandle, zone: &Zone) -> Result<Option<RgbaImage>, String> {
         .map(|(index, (monitor, image))| open_overlay(app, index, monitor, image, &events))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("No se pudo abrir la selección de zona: {e}"))?;
-    wait_selection(&overlays, &images, &received)
+    let Some((index, rect)) = wait_selection(&overlays, &images, &received)? else {
+        return Ok(None);
+    };
+    let image = imageops::crop_imm(&images[index], rect.x, rect.y, rect.width, rect.height);
+    Ok(Some(Picked {
+        image: image.to_image(),
+        monitor: monitors[index].id().map_err(|e| e.to_string())?,
+        rect,
+    }))
 }
 
 /// La ventana nace oculta: se muestra cuando su página ya dibujó la pantalla.
@@ -298,7 +328,7 @@ fn wait_selection(
     overlays: &[WebviewWindow],
     images: &[RgbaImage],
     events: &Receiver<(usize, ZoneEvent)>,
-) -> Result<Option<RgbaImage>, String> {
+) -> Result<Option<(usize, Rect)>, String> {
     let mut loading = overlays.len();
     loop {
         let (index, event) = if loading > 0 {
@@ -320,8 +350,7 @@ fn wait_selection(
                 let image = &images[index];
                 // Un clic sin arrastre no elige nada: la selección sigue abierta.
                 if let Some(rect) = to_pixels(&selection, image.width(), image.height()) {
-                    let zone = imageops::crop_imm(image, rect.x, rect.y, rect.width, rect.height);
-                    return Ok(Some(zone.to_image()));
+                    return Ok(Some((index, rect)));
                 }
             }
             ZoneEvent::Cancelled => return Ok(None),

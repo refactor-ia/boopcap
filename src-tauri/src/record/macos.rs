@@ -10,14 +10,15 @@ use objc2::{
     runtime::{AnyObject, ProtocolObject},
 };
 use objc2_av_foundation::*;
-use objc2_core_foundation::CFRetained;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_media::{CMClock, CMSampleBuffer, CMSampleTimingInfo, CMTime, kCMTimeInvalid};
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL,
 };
 use objc2_screen_capture_kit::*;
 
-use super::{FRAME_RATE, OnInterrupted, bitrate, video_size};
+use super::{FRAME_RATE, OnInterrupted, Source, bitrate, video_size};
+use crate::zone::Rect;
 
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -196,34 +197,34 @@ impl Writer {
     }
 }
 
-pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result<Session, String> {
+pub fn start(
+    source: Source,
+    path: &Path,
+    on_interrupted: OnInterrupted,
+) -> Result<Session, String> {
     // SAFETY: las llamadas siguen la documentación de ScreenCaptureKit; los objetos viven en `Session`.
     unsafe {
         let content = shareable_content()?;
-        let display = content
-            .displays()
-            .iter()
-            .find(|d| d.displayID() == monitor)
-            .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
-        // Boopcap no sale en el video.
-        let own = content
-            .applications()
-            .iter()
-            .filter(|a| a.processID() == std::process::id() as i32)
-            .collect::<Vec<_>>();
-        let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-            SCContentFilter::alloc(),
-            &display,
-            &NSArray::from_retained_slice(&own),
-            &NSArray::new(),
-        );
+        let filter = match source {
+            Source::Window { id } => window_filter(&content, id)?,
+            Source::Monitor { id } | Source::Zone { monitor: id, .. } => {
+                display_filter(&content, id)?
+            }
+        };
         let scale = f64::from(filter.pointPixelScale());
-        let size = filter.contentRect().size;
-        let (width, height) = video_size((size.width * scale) as u32, (size.height * scale) as u32);
-
         let config = SCStreamConfiguration::new();
+        let (width, height) = if let Source::Zone { rect, .. } = source {
+            config.setSourceRect(to_points(rect, scale));
+            video_size(rect.width, rect.height)
+        } else {
+            let size = filter.contentRect().size;
+            video_size((size.width * scale) as u32, (size.height * scale) as u32)
+        };
         config.setWidth(width as usize);
         config.setHeight(height as usize);
+        // Si la ventana cambia de tamaño, entra completa en el mismo video.
+        config.setScalesToFit(true);
+        config.setIgnoreShadowsSingleWindow(true);
         config.setMinimumFrameInterval(CMTime::new(1, FRAME_RATE as i32));
         // '420v', el formato que usa H.264: evita una conversión.
         config.setPixelFormat(u32::from_be_bytes(*b"420v"));
@@ -254,6 +255,58 @@ pub fn start(monitor: u32, path: &Path, on_interrupted: OnInterrupted) -> Result
             .map_err(|e| format!("No se pudo empezar a grabar: {e}"))?;
         Ok(Session { stream, output })
     }
+}
+
+unsafe fn display_filter(
+    content: &SCShareableContent,
+    id: u32,
+) -> Result<Retained<SCContentFilter>, String> {
+    unsafe {
+        let display = content
+            .displays()
+            .iter()
+            .find(|d| d.displayID() == id)
+            .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
+        // Boopcap no sale en el video.
+        let own = content
+            .applications()
+            .iter()
+            .filter(|a| a.processID() == std::process::id() as i32)
+            .collect::<Vec<_>>();
+        Ok(
+            SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::from_retained_slice(&own),
+                &NSArray::new(),
+            ),
+        )
+    }
+}
+
+unsafe fn window_filter(
+    content: &SCShareableContent,
+    id: u32,
+) -> Result<Retained<SCContentFilter>, String> {
+    unsafe {
+        let window = content
+            .windows()
+            .iter()
+            .find(|w| w.windowID() == id)
+            .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?;
+        Ok(SCContentFilter::initWithDesktopIndependentWindow(
+            SCContentFilter::alloc(),
+            &window,
+        ))
+    }
+}
+
+fn to_points(rect: Rect, scale: f64) -> CGRect {
+    let points = |pixels: u32| f64::from(pixels) / scale;
+    CGRect::new(
+        CGPoint::new(points(rect.x), points(rect.y)),
+        CGSize::new(points(rect.width), points(rect.height)),
+    )
 }
 
 impl Session {
