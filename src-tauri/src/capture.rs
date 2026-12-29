@@ -15,7 +15,7 @@ use xcap::{
 };
 
 /// Tiempo para que el sistema termine de ocultar la ventana de Boopcap.
-const HIDE_DELAY: Duration = Duration::from_millis(300);
+pub const HIDE_DELAY: Duration = Duration::from_millis(300);
 
 #[derive(Serialize)]
 pub struct Source {
@@ -109,7 +109,7 @@ fn monitor_image(id: u32) -> Result<RgbaImage, String> {
         .map_err(|e| format!("No se pudo capturar la pantalla: {e}"))
 }
 
-fn store(app: &AppHandle, image: &RgbaImage) -> Result<Capture, String> {
+pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Capture, String> {
     let dir = app
         .path()
         .picture_dir()
@@ -167,7 +167,7 @@ fn copy(image: &RgbaImage) -> Result<(), arboard::Error> {
 
 /// Sin este permiso, macOS puede devolver solo el fondo de pantalla en vez de un error.
 #[cfg(target_os = "macos")]
-fn ensure_permission() -> Result<(), String> {
+pub fn ensure_permission() -> Result<(), String> {
     use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
     if CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() {
         return Ok(());
@@ -176,7 +176,7 @@ fn ensure_permission() -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn ensure_permission() -> Result<(), String> {
+pub fn ensure_permission() -> Result<(), String> {
     Ok(())
 }
 
