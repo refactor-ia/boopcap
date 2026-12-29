@@ -15,8 +15,8 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 ## Tasks
 
 - [x] T1 — S1, S6, S7: pantalla completa a MP4
-- [ ] T2 — S2: ventana y zona
-- [ ] T3 — S3, S6: micrófono y audio del sistema
+- [x] T2 — S2: ventana y zona
+- [x] T3 — S3, S6: micrófono y audio del sistema
 - [ ] T4 — S4, S6: cámara en una burbuja
 - [ ] T5 — S5: pausa y recuperación
 
@@ -52,3 +52,13 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L13 — Medido en Mac con el grabador: zona de escala 1 y 2 con hasta 1 píxel de diferencia; ventana entera en las dos escalas. Al destruirse la ventana, macOS corta y Boopcap avisa. Si la app solo la esconde, el video sigue con la última imagen y sin aviso.
 - L14 — Cortex con NAN en T2: `deepseek-v4-flash` marcó como BLOCKING que `buffer_crop` recibe ancho y alto, y `glm5.4` sospechó que exige medidas pares. Descartado con el código de `windows-capture` 2.0.1: recibe coordenadas finales y no exige pares. Corregido en Windows: no empieza si la ventana está minimizada sin tamaño o si la zona ya no entra en la pantalla. Sin comprobar: qué queda en el video si se minimiza la ventana mientras graba.
 - L15 — "Grabar zona" probado completo en Mac con la app firmada, en las pantallas virtuales de escala 1 y 2: 4,01 s cada video y la zona correcta. El arrastre se simuló dentro de la página.
+- L16 — Una ventana grabada en el instante en que aparece queda unos píxeles más chica (1236×996 en vez de 1240×1000), por la animación de apertura de macOS. Un segundo después mide exacto. No se corrige.
+- L17 — T3: Boopcap suma el micrófono y el sistema en una sola pista AAC, porque muchos reproductores solo hacen sonar la primera. Mezclador propio (`record/mixer.rs`), con medio segundo de margen para que lleguen los dos. Lo que suena antes del primer cuadro no entra.
+- L18 — T3 en Windows usa `wasapi` 0.29.0 (MIT). Con la pantalla quieta se repite el último cuadro para que el video vaya delante del sonido, porque Media Foundation puede frenar una pista si la otra no avanza.
+- L19 — Micrófono activado y audio del sistema desactivado al abrir la app. Si el micrófono falta, se desconecta o no tiene permiso, no se graba en silencio: se avisa. Si se cambia de dispositivo en el sistema a mitad de una grabación, Boopcap sigue con el que tenía al empezar.
+- L20 — Medido en Mac con el grabador y una ventana que cambia de color y suena a la vez, 440 Hz a la izquierda y 880 Hz a la derecha: en 20 s los pitidos caen cada 1,000 s, sin corrimiento, a menos de 0,11 s de la imagen y cada canal en su lado. En la primera toma, una imagen salió 0,6 s tarde; no se repitió en las dos siguientes y no se conoce la causa.
+- L21 — En la app firmada de `bd75371`, grabando solo esa ventana con el audio del sistema: 14 pitidos en 14,12 s, uno por segundo exacto, a menos de 0,03 s de la imagen.
+- L22 — Correcciones de la revisión de Cortex (`nan/glm5.4` y `nan/deepseek-v4-flash`): un sonido adelantado más de 10 s a lo ya entregado se descarta, así un tiempo equivocado o un codificador frenado no llenan la memoria; el permiso del micrófono se pide sin retener el turno, para que se pueda salir; en Mac, si el final del sonido no entra en 10 s, se avisa; en Windows, si el audio no arranca, se espera a su hilo antes de borrar el archivo.
+- L23 — Descartado leyendo `wasapi` 0.29.0 (`api.rs`, `initialize_client`): abrir la salida con `Direction::Capture` sí activa el loopback. Tema cerrado.
+- L25 — La imagen tardía de L20 volvió a salir: 0,6 s en una toma de 20 s y 0,3 s en una de 60 s, una vez en cada una. Con un registro temporal se vio que Boopcap no descartó ni demoró ningún cuadro: macOS mandó uno a tiempo con la imagen anterior y otro después con la nueva. No se sabe si demora la ventana de prueba o la captura del sistema. No se corrige en T3.
+- L24 — Corte: T3 supera las 400 líneas por commit sumado, pero se entrega en un solo PR con commits separados para Mac, Windows, interfaz y correcciones, porque la interfaz no sirve sin los dos sistemas.

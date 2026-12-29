@@ -4,8 +4,8 @@ use std::{
     borrow::Cow,
     error::Error,
     os::windows::ffi::OsStrExt,
-    path::{Path, PathBuf},
-    sync::Arc,
+    path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -29,20 +29,33 @@ use xcap::image::{
     imageops::{replace, thumbnail},
 };
 
-use super::{FRAME_RATE, OnInterrupted, Source, bitrate, video_size};
+use super::{
+    AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
+    mixer::{CHANNELS, Mixer, SAMPLE_RATE},
+    video_size,
+};
 use crate::zone::Rect;
+
+#[path = "windows_audio.rs"]
+mod audio;
 
 type AnyError = Box<dyn Error + Send + Sync>;
 
 /// Media Foundation mide el tiempo en unidades de 100 ns.
-const FRAME_TIME: i64 = 10_000_000 / FRAME_RATE as i64;
+const SECOND: i64 = 10_000_000;
+const FRAME_TIME: i64 = SECOND / FRAME_RATE as i64;
+
+/// Margen para que lleguen todos los sonidos antes de mezclarlos.
+const AUDIO_DELAY: i64 = SECOND / 2;
 
 pub struct Session {
     control: CaptureControl<Capture, AnyError>,
+    recording: Arc<Mutex<Recording>>,
+    sounds: Option<audio::Sounds>,
 }
 
 struct Flags {
-    path: PathBuf,
+    recording: Arc<Mutex<Recording>>,
     width: u32,
     height: u32,
     area: Area,
@@ -59,14 +72,21 @@ enum Area {
 }
 
 struct Capture {
-    encoder: Option<Encoder>,
+    recording: Arc<Mutex<Recording>>,
     /// Tamaño de la pantalla o ventana al empezar.
     width: u32,
     height: u32,
     area: Area,
+    on_interrupted: Arc<OnInterrupted>,
+}
+
+/// Lo que comparten la captura de imagen y la de sonido.
+struct Recording {
+    /// `None` cuando ya se cerró el video.
+    encoder: Option<Encoder>,
     /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
     last: Option<Last>,
-    on_interrupted: Arc<OnInterrupted>,
+    mixer: Option<Mixer>,
 }
 
 struct Last {
@@ -81,22 +101,17 @@ impl GraphicsCaptureApiHandler for Capture {
 
     fn new(ctx: Context<Flags>) -> Result<Self, AnyError> {
         let Flags {
-            path,
+            recording,
             width,
             height,
             area,
             on_interrupted,
         } = ctx.flags;
-        let (video_width, video_height) = match area {
-            Area::Part(rect) => video_size(rect.width, rect.height),
-            _ => video_size(width, height),
-        };
         Ok(Self {
-            encoder: Some(Encoder::new(&path, video_width, video_height)?),
+            recording,
             width,
             height,
             area,
-            last: None,
             on_interrupted,
         })
     }
@@ -121,7 +136,8 @@ impl GraphicsCaptureApiHandler for Capture {
 
 impl Capture {
     fn add_frame(&mut self, frame: &mut Frame) -> Result<(), AnyError> {
-        let Some(encoder) = &mut self.encoder else {
+        let mut recording = self.recording.lock().unwrap();
+        let Some(encoder) = &mut recording.encoder else {
             return Ok(());
         };
         let (width, height) = (frame.width(), frame.height());
@@ -153,24 +169,69 @@ impl Capture {
         )
         .into_owned();
         encoder.write(&pixels, time)?;
-        self.last = Some(Last {
+        recording.last = Some(Last {
             pixels,
             time,
             received: Instant::now(),
         });
         Ok(())
     }
+}
+
+impl Recording {
+    /// `time` es `None` si el sistema no sabe cuándo sonó: se asume que sigue a lo anterior.
+    /// Lo que suena antes del primer cuadro no entra en el video.
+    fn add_audio(&mut self, track: usize, time: Option<i64>, samples: &[f32]) {
+        let start = self.encoder.as_ref().and_then(|e| e.first);
+        if let (Some(start), Some(mixer)) = (start, &mut self.mixer) {
+            let at = time.map_or(mixer.end(track), |time| to_samples(time - start));
+            mixer.push(track, at, samples);
+        }
+    }
+
+    /// Escribe el audio que ya está completo.
+    fn write_audio(&mut self) -> WinResult<()> {
+        let (Some(encoder), Some(last)) = (&mut self.encoder, &self.last) else {
+            return Ok(());
+        };
+        let now = last.now();
+        // Media Foundation puede frenar una pista si la otra no avanza. Con la pantalla quieta se
+        // repite el cuadro para que el video vaya siempre delante del sonido.
+        if now - encoder.latest > AUDIO_DELAY / 2 {
+            encoder.write(&last.pixels, now)?;
+        }
+        self.mix(now - AUDIO_DELAY)
+    }
+
+    fn mix(&mut self, until: i64) -> WinResult<()> {
+        let (Some(encoder), Some(mixer)) = (&mut self.encoder, &mut self.mixer) else {
+            return Ok(());
+        };
+        let Some(first) = encoder.first else {
+            return Ok(());
+        };
+        let until = to_samples(until - first);
+        while mixer.position() < until {
+            let position = mixer.position();
+            encoder.write_audio(&mixer.take(until), position)?;
+        }
+        Ok(())
+    }
 
     /// `false` si no llegó ningún cuadro.
     fn finish(&mut self) -> Result<bool, String> {
-        let mut encoder = self.encoder.take().ok_or("el video ya estaba cerrado")?;
-        let Some(last) = self.last.take() else {
+        let Some(last) = &self.last else {
+            self.encoder = None;
             return Ok(false);
         };
+        let end = last.now();
+        let mixed = self.mix(end);
+        let last = self.last.take().expect("recién se comprobó");
+        let mut encoder = self.encoder.take().ok_or("el video ya estaba cerrado")?;
         // Se repite el último cuadro para que el video dure hasta que se detuvo.
-        let idle = (last.received.elapsed().as_nanos() / 100) as i64 - FRAME_TIME;
-        let repeated = if idle > 0 {
-            encoder.write(&last.pixels, last.time + idle)
+        let time = end - FRAME_TIME;
+        let repeated = if time > encoder.latest {
+            encoder.write(&last.pixels, time)
         } else {
             Ok(())
         };
@@ -178,9 +239,21 @@ impl Capture {
         encoder
             .finish()
             .and(repeated)
+            .and(mixed)
             .map(|()| true)
             .map_err(|e| e.message())
     }
+}
+
+impl Last {
+    /// El momento actual, en el reloj de los cuadros.
+    fn now(&self) -> i64 {
+        self.time + (self.received.elapsed().as_nanos() / 100) as i64
+    }
+}
+
+fn to_samples(time: i64) -> i64 {
+    time * i64::from(SAMPLE_RATE) / SECOND
 }
 
 /// Lleva la imagen al tamaño del video sin deformarla: lo que sobra queda negro. Son 4 bytes por
@@ -214,15 +287,18 @@ struct Encoder {
     stream: u32,
     width: u32,
     height: u32,
+    sound: Option<u32>,
+    /// Momentos del primer cuadro y del último.
     first: Option<i64>,
+    latest: i64,
 }
 
-// SAFETY: los objetos de Media Foundation se pueden usar desde cualquier hilo, y `Capture` está
+// SAFETY: los objetos de Media Foundation se pueden usar desde cualquier hilo, y `Recording` está
 // siempre detrás de un `Mutex`.
 unsafe impl Send for Encoder {}
 
 impl Encoder {
-    fn new(path: &Path, width: u32, height: u32) -> WinResult<Self> {
+    fn new(path: &Path, width: u32, height: u32, sound: bool) -> WinResult<Self> {
         let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: `path` termina en cero y vive durante la llamada.
         unsafe {
@@ -240,33 +316,66 @@ impl Encoder {
             // Positivo: la primera fila es la de arriba.
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, width * 4)?;
             writer.SetInputMediaType(stream, &input, None)?;
+            let sound = if sound {
+                let output = audio_type(&MFAudioFormat_AAC)?;
+                output.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AUDIO_BITRATE / 8)?;
+                let sound = writer.AddStream(&output)?;
+                writer.SetInputMediaType(sound, &audio_type(&MFAudioFormat_PCM)?, None)?;
+                Some(sound)
+            } else {
+                None
+            };
             writer.BeginWriting()?;
             Ok(Self {
                 writer,
                 stream,
                 width,
                 height,
+                sound,
                 first: None,
+                latest: i64::MIN,
             })
         }
     }
 
     fn write(&mut self, pixels: &[u8], time: i64) -> WinResult<()> {
         assert_eq!(pixels.len(), (self.width * self.height * 4) as usize);
+        // Después de repetir un cuadro puede llegar uno apenas anterior.
+        let time = time.max(self.latest.saturating_add(1));
+        self.latest = time;
         let first = *self.first.get_or_insert(time);
-        // SAFETY: el buffer mide lo mismo que `pixels` y se copia antes de soltarlo.
+        self.write_sample(self.stream, pixels, time - first, FRAME_TIME)
+    }
+
+    /// `position` se cuenta en muestras desde el comienzo del video.
+    fn write_audio(&mut self, samples: &[f32], position: i64) -> WinResult<()> {
+        let Some(sound) = self.sound.filter(|_| !samples.is_empty()) else {
+            return Ok(());
+        };
+        // El codificador AAC de Windows solo acepta 16 bits.
+        let bytes: Vec<u8> = samples
+            .iter()
+            .flat_map(|s| ((s * f32::from(i16::MAX)) as i16).to_le_bytes())
+            .collect();
+        let time = |samples: i64| samples * SECOND / i64::from(SAMPLE_RATE);
+        let duration = time((samples.len() / CHANNELS) as i64);
+        self.write_sample(sound, &bytes, time(position), duration)
+    }
+
+    fn write_sample(&self, stream: u32, data: &[u8], time: i64, duration: i64) -> WinResult<()> {
+        // SAFETY: el buffer mide lo mismo que `data` y se copia antes de soltarlo.
         unsafe {
-            let buffer = MFCreateMemoryBuffer(pixels.len() as u32)?;
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None)?;
-            data.copy_from_nonoverlapping(pixels.as_ptr(), pixels.len());
+            let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
+            let mut target = std::ptr::null_mut();
+            buffer.Lock(&mut target, None, None)?;
+            target.copy_from_nonoverlapping(data.as_ptr(), data.len());
             buffer.Unlock()?;
-            buffer.SetCurrentLength(pixels.len() as u32)?;
+            buffer.SetCurrentLength(data.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(time - first)?;
-            sample.SetSampleDuration(FRAME_TIME)?;
-            self.writer.WriteSample(self.stream, &sample)
+            sample.SetSampleTime(time)?;
+            sample.SetSampleDuration(duration)?;
+            self.writer.WriteSample(stream, &sample)
         }
     }
 
@@ -298,8 +407,26 @@ unsafe fn video_type(format: &GUID, width: u32, height: u32) -> WinResult<IMFMed
     }
 }
 
+unsafe fn audio_type(format: &GUID) -> WinResult<IMFMediaType> {
+    unsafe {
+        let kind = MFCreateMediaType()?;
+        kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        kind.SetGUID(&MF_MT_SUBTYPE, format)?;
+        kind.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        kind.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, SAMPLE_RATE)?;
+        kind.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
+        Ok(kind)
+    }
+}
+
+/// Windows no deja consultar el permiso antes: si falta, falla al empezar.
+pub fn ensure_microphone() -> Result<(), String> {
+    Ok(())
+}
+
 pub fn start(
     source: Source,
+    sounds: Audio,
     path: &Path,
     on_interrupted: OnInterrupted,
 ) -> Result<Session, String> {
@@ -311,7 +438,7 @@ pub fn start(
                 .into_iter()
                 .find(|w| w.as_raw_hwnd() as usize as u32 == id)
                 .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?;
-            return capture(window, Area::Resizable, path, on_interrupted);
+            return capture(window, Area::Resizable, sounds, path, on_interrupted);
         }
         Source::Monitor { id } => (id, Area::Full),
         Source::Zone { monitor, rect } => (monitor, Area::Part(rect)),
@@ -322,12 +449,13 @@ pub fn start(
         // `xcap` usa como identificador los 32 bits bajos del `HMONITOR`.
         .find(|m| m.as_raw_hmonitor() as usize as u32 == id)
         .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?;
-    capture(monitor, area, path, on_interrupted)
+    capture(monitor, area, sounds, path, on_interrupted)
 }
 
 fn capture<T>(
     item: T,
     area: Area,
+    sounds: Audio,
     path: &Path,
     on_interrupted: OnInterrupted,
 ) -> Result<Session, String>
@@ -344,6 +472,27 @@ where
     .map_err(failed)?;
     let (width, height) = (size.Width.max(0) as u32, size.Height.max(0) as u32);
     check(area, width, height)?;
+    let (video_width, video_height) = match area {
+        Area::Part(rect) => video_size(rect.width, rect.height),
+        _ => video_size(width, height),
+    };
+    let tracks = sounds.tracks();
+    let encoder = Encoder::new(path, video_width, video_height, tracks > 0).map_err(failed)?;
+    let recording = Arc::new(Mutex::new(Recording {
+        encoder: Some(encoder),
+        last: None,
+        mixer: (tracks > 0).then(|| Mixer::new(tracks)),
+    }));
+    let on_interrupted = Arc::new(on_interrupted);
+    let sounds = if tracks > 0 {
+        Some(audio::Sounds::start(
+            sounds,
+            recording.clone(),
+            on_interrupted.clone(),
+        )?)
+    } else {
+        None
+    };
     let settings = Settings::new(
         item,
         CursorCaptureSettings::WithCursor,
@@ -353,15 +502,19 @@ where
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
         Flags {
-            path: path.to_owned(),
+            recording: recording.clone(),
             width,
             height,
             area,
-            on_interrupted: Arc::new(on_interrupted),
+            on_interrupted,
         },
     );
     Capture::start_free_threaded(settings)
-        .map(|control| Session { control })
+        .map(|control| Session {
+            control,
+            recording,
+            sounds,
+        })
         .map_err(|e| format!("No se pudo empezar a grabar: {e}"))
 }
 
@@ -381,10 +534,10 @@ fn check(area: Area, width: u32, height: u32) -> Result<(), String> {
 impl Session {
     /// `false` si no llegó a grabar nada.
     pub fn stop(self) -> Result<bool, String> {
-        let capture = self.control.callback();
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
         let _ = self.control.stop();
-        capture.lock().finish()
+        drop(self.sounds);
+        self.recording.lock().unwrap().finish()
     }
 }
 
@@ -444,7 +597,7 @@ mod tests {
         // Mitad de arriba blanca y mitad de abajo negra.
         let mut pixels = vec![255; 320 * 240 * 4];
         pixels[320 * 120 * 4..].fill(0);
-        let mut encoder = Encoder::new(&path, 320, 240).unwrap();
+        let mut encoder = Encoder::new(&path, 320, 240, false).unwrap();
         // El reloj del sistema no arranca en cero y los cuadros no llegan parejos.
         for time in [70_000_000, 75_000_000, 100_000_000] {
             encoder.write(&pixels, time).unwrap();
@@ -456,6 +609,103 @@ mod tests {
         assert!(column[180] < 50, "abajo: {}", column[180]);
         assert!((last - 30_000_000).abs() < FRAME_TIME, "último: {last}");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Lee el momento, en muestras, en que empieza a sonar.
+    unsafe fn first_sound(path: &Path) -> WinResult<Option<usize>> {
+        const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(PCWSTR(path.as_ptr()), None)?;
+            reader.SetCurrentMediaType(AUDIO, None, &audio_type(&MFAudioFormat_PCM)?)?;
+            loop {
+                let (mut flags, mut time, mut sample) = (0, 0, None);
+                reader.ReadSample(
+                    AUDIO,
+                    0,
+                    None,
+                    Some(&mut flags),
+                    Some(&mut time),
+                    Some(&mut sample),
+                )?;
+                if let Some(sample) = sample {
+                    let buffer = sample.ConvertToContiguousBuffer()?;
+                    let (mut data, mut len) = (std::ptr::null_mut(), 0);
+                    buffer.Lock(&mut data, None, Some(&mut len))?;
+                    let bytes = std::slice::from_raw_parts(data, len as usize);
+                    let loud = bytes
+                        .as_chunks::<{ 2 * CHANNELS }>()
+                        .0
+                        .iter()
+                        .position(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 3000);
+                    buffer.Unlock()?;
+                    if let Some(loud) = loud {
+                        return Ok(Some(to_samples(time) as usize + loud));
+                    }
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn el_sonido_cae_en_su_momento() {
+        let path = std::env::temp_dir().join(format!("boopcap-a-{}.mp4", std::process::id()));
+        let start = 70_000_000;
+        let mut recording = Recording {
+            encoder: Some(Encoder::new(&path, 320, 240, true).unwrap()),
+            last: None,
+            mixer: Some(Mixer::new(1)),
+        };
+        // Tres segundos de video, con el sonido siempre medio segundo atrás. Suena desde el segundo 2.
+        for frame in 0..90 {
+            let time = start + frame * FRAME_TIME;
+            let encoder = recording.encoder.as_mut().unwrap();
+            encoder.write(&[128; 320 * 240 * 4], time).unwrap();
+            if frame == 60 {
+                let tone: Vec<f32> = (0..SAMPLE_RATE)
+                    .flat_map(|i| [(i as f32 * 0.06).sin() * 0.5; CHANNELS])
+                    .collect();
+                recording.add_audio(0, Some(start + 2 * SECOND), &tone);
+            }
+            recording.mix(time - AUDIO_DELAY).unwrap();
+        }
+        recording.mix(start + 3 * SECOND).unwrap();
+        recording.encoder.take().unwrap().finish().unwrap();
+
+        let sound = unsafe { first_sound(&path) }.unwrap().unwrap() as i64;
+        let off = sound - 2 * i64::from(SAMPLE_RATE);
+        assert!(off.abs() < i64::from(SAMPLE_RATE) / 20, "corrido: {off}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// El video y el sonido comparten candado: si Media Foundation frenara al que va adelante, el
+    /// otro nunca lo alcanzaría.
+    #[test]
+    fn el_video_puede_adelantarse_al_sonido() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let path = std::env::temp_dir().join(format!("boopcap-b-{}.mp4", std::process::id()));
+            let mut encoder = Encoder::new(&path, 1920, 1080, true).unwrap();
+            let pixels = vec![128; 1920 * 1080 * 4];
+            // Cuatro veces el adelanto normal.
+            for frame in 0..4 * AUDIO_DELAY / FRAME_TIME {
+                encoder
+                    .write(&pixels, 70_000_000 + frame * FRAME_TIME)
+                    .unwrap();
+            }
+            encoder
+                .write_audio(&[0.0; 2 * CHANNELS * SAMPLE_RATE as usize], 0)
+                .unwrap();
+            encoder.finish().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("se trabó o falló al escribir");
     }
 
     #[test]
