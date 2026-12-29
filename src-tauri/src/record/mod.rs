@@ -51,6 +51,17 @@ pub enum Source {
     },
 }
 
+#[cfg(target_os = "macos")]
+impl Source {
+    /// La pantalla que se graba, entera o en parte.
+    fn display(self) -> Option<u32> {
+        match self {
+            Source::Monitor { id } | Source::Zone { monitor: id, .. } => Some(id),
+            Source::Window { .. } => None,
+        }
+    }
+}
+
 /// Qué sonidos se graban.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 pub struct Audio {
@@ -167,6 +178,17 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
 impl Recorder {
     pub fn is_recording(&self) -> bool {
         self.active.lock().unwrap().is_some()
+    }
+
+    /// Suma a la grabación en curso la cámara que se acaba de mostrar.
+    #[cfg(target_os = "macos")]
+    pub fn camera_shown(&self) -> Result<(), String> {
+        let _turn = self.turn.lock().unwrap();
+        let update = {
+            let active = self.active.lock().unwrap();
+            active.as_ref().and_then(|a| a.session.camera_update())
+        };
+        update.map_or(Ok(()), |update| update())
     }
 }
 

@@ -17,7 +17,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T1 — S1, S6, S7: pantalla completa a MP4
 - [ ] T2 — S2: ventana y zona
 - [ ] T3 — S3, S6: micrófono y audio del sistema
-- [ ] T4 — S4, S6: cámara en una burbuja
+- [x] T4 — S4, S6: cámara en una burbuja
 - [ ] T5 — S5: pausa y recuperación
 
 ## Loop
@@ -62,3 +62,8 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L23 — Descartado leyendo `wasapi` 0.29.0 (`api.rs`, `initialize_client`): abrir la salida con `Direction::Capture` sí activa el loopback. Tema cerrado.
 - L25 — La imagen tardía de L20 volvió a salir: 0,6 s en una toma de 20 s y 0,3 s en una de 60 s, una vez en cada una. Con un registro temporal se vio que Boopcap no descartó ni demoró ningún cuadro: macOS mandó uno a tiempo con la imagen anterior y otro después con la nueva. No se sabe si demora la ventana de prueba o la captura del sistema. No se corrige en T3.
 - L24 — Corte: T3 supera las 400 líneas por commit sumado, pero se entrega en un solo PR con commits separados para Mac, Windows, interfaz y correcciones, porque la interfaz no sirve sin los dos sistemas.
+- L26 — T4: la cámara es una ventana redonda de la app, siempre encima. Sale en el video porque está en la pantalla; en Mac se la exceptúa del filtro que deja afuera a Boopcap. No sale al grabar una ventana.
+- L27 — Probado en Mac con una app firmada que cambia la cámara por una señal generada, en una pantalla virtual de 1600×1000: en pantalla completa y en una zona de 500×400 la burbuja sale redonda, espejada, en su lugar y en movimiento, sin el resto de Boopcap. Sigue visible mientras se elige la zona. El arrastre de la zona fue simulado.
+- L28 — Falla encontrada y corregida: al mostrar la cámara con la grabación en marcha se la veía en pantalla, pero no salía en el video. En Mac el filtro solo conoce las ventanas que había al empezar; ahora se actualiza (`camera_update`). Probado mostrándola, sacándola y volviéndola a mostrar en una misma grabación.
+- L29 — Con OmniWM abierto la burbuja se corrió de lugar apenas se abrió. También acomodó la ventana de prueba, así que se lo toma como causa, sin confirmarlo con OmniWM cerrado. Se puede arrastrar a otro lugar.
+- L30 — Sin comprobar en T4: cámara real, su permiso y su desconexión; arrastrar la burbuja con el mouse; Windows en una PC real.
