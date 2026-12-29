@@ -13,6 +13,7 @@
   // Segundos grabados, o `undefined` si no se está grabando.
   let recorded = $state<number>();
   let stopping = $state(false);
+  let audio = $state({ microphone: true, system: false });
   let shortcut = $state<{ keys: string; available: boolean }>();
 
   async function run(action: () => Promise<void>) {
@@ -40,8 +41,8 @@
     });
 
   const record = (type: "monitor" | "window", id: number) =>
-    run(() => invoke("start_recording", { source: { type, id } }));
-  const recordZone = () => run(() => invoke("record_zone"));
+    run(() => invoke("start_recording", { source: { type, id }, audio }));
+  const recordZone = () => run(() => invoke("record_zone", { audio }));
 
   // El resultado llega con el evento `recording-finished`.
   function stopRecording() {
@@ -118,6 +119,12 @@
       capturar con este botón o desde el ícono de Boopcap en la barra.
     </p>
   {/if}
+
+  <fieldset disabled={busy || recorded !== undefined}>
+    <legend>Sonido de las grabaciones</legend>
+    <label><input type="checkbox" bind:checked={audio.microphone} /> Micrófono</label>
+    <label><input type="checkbox" bind:checked={audio.system} /> Audio del sistema</label>
+  </fieldset>
 
   <h2>Pantallas</h2>
   <ul>
@@ -200,6 +207,12 @@
 
   li button:last-child {
     width: auto;
+  }
+
+  fieldset {
+    display: flex;
+    gap: 1rem;
+    margin-top: 1rem;
   }
 
   .recording {
