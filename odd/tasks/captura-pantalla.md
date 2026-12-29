@@ -16,13 +16,14 @@ Issue: refactor-ia/boopcap#1. Roadmap: #2.
 ## Tasks
 
 - [x] T1 — S1: app base y CI — PR #3, commit 71645bb
-- [x] T2 — S2: pantalla completa y ventana — rama `feat/1-captura-pantalla-ventana`
-- [x] T3 — S3: zona — rama `feat/1-captura-zona`
-- [x] T4 — S4: atajo global e ícono, y zona sobre apps en pantalla completa en Mac — rama `feat/1-atajo-icono`
+- [x] T2 — S2: pantalla completa y ventana — PR #4, commit beecc3e
+- [x] T3 — S3: zona — PR #5, commit 041cbbe
+- [x] T4 — S4: atajo global e ícono, y zona sobre apps en pantalla completa en Mac — PR #6, commit 7c1c6ea
 - [x] T5 — S5: permiso en Mac — incluido en T2, comprobado en L13
-- [ ] T6 — S6: revisión con Cortex y evidencia de los PR #4 a #7 (L14)
-- [x] T7 — S7: corregir los hallazgos de la revisión con Cortex (L15) — PR #7, comprobado en L19
-- [x] T8 — S8: corregir los dos hallazgos de la segunda revisión con Cortex (L18) — PR #7, comprobado en L20
+- [x] T6 — S6: revisión con Cortex y evidencia de los PR #4 a #7 (L14)
+- [ ] T9 — S6: comprobar las capturas con pantallas de escalas distintas (L16)
+- [x] T7 — S7: corregir los hallazgos de la revisión con Cortex (L15) — PR #7, commit 97d80b3, comprobado en L19
+- [x] T8 — S8: corregir los dos hallazgos de la segunda revisión con Cortex (L18) — PR #7, commit 97d80b3, comprobado en L20
 
 ## Log
 

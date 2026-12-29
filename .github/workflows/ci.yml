@@ -65,6 +65,11 @@ jobs:
           - { name: windows, os: windows-latest, target: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    # El CI comprueba que la app compila; no publica este binario. Sin la optimización
+    # final, que la caché no puede guardar, la compilación tarda mucho menos.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
