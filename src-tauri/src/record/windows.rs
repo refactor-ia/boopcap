@@ -342,6 +342,8 @@ where
         GraphicsCaptureItemType::Unknown((item, _)) => item.Size(),
     }
     .map_err(failed)?;
+    let (width, height) = (size.Width.max(0) as u32, size.Height.max(0) as u32);
+    check(area, width, height)?;
     let settings = Settings::new(
         item,
         CursorCaptureSettings::WithCursor,
@@ -352,8 +354,8 @@ where
         ColorFormat::Bgra8,
         Flags {
             path: path.to_owned(),
-            width: size.Width as u32,
-            height: size.Height as u32,
+            width,
+            height,
             area,
             on_interrupted: Arc::new(on_interrupted),
         },
@@ -361,6 +363,19 @@ where
     Capture::start_free_threaded(settings)
         .map(|control| Session { control })
         .map_err(|e| format!("No se pudo empezar a grabar: {e}"))
+}
+
+/// Lo elegido pudo cambiar antes de empezar.
+fn check(area: Area, width: u32, height: u32) -> Result<(), String> {
+    match area {
+        Area::Part(rect) if rect.x + rect.width > width || rect.y + rect.height > height => {
+            Err("La pantalla cambió de tamaño. Elegí la zona de nuevo.".into())
+        }
+        _ if width < 2 || height < 2 => {
+            Err("No hay nada para grabar. Si la ventana está minimizada, abrila.".into())
+        }
+        _ => Ok(()),
+    }
 }
 
 impl Session {
@@ -449,6 +464,19 @@ mod tests {
         let fitted = fit(&pixels, (4, 2), (4, 4));
         let rows: Vec<u8> = fitted.chunks(16).map(|row| row[0]).collect();
         assert_eq!(rows, [0, 255, 255, 0]);
+    }
+
+    #[test]
+    fn no_empieza_si_lo_elegido_ya_no_entra() {
+        let rect = Rect {
+            x: 100,
+            y: 0,
+            width: 100,
+            height: 50,
+        };
+        assert!(check(Area::Part(rect), 200, 50).is_ok());
+        assert!(check(Area::Part(rect), 199, 50).is_err());
+        assert!(check(Area::Resizable, 0, 0).is_err());
     }
 
     #[test]
