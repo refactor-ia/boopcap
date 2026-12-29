@@ -120,13 +120,17 @@ pub fn record_zone(app: AppHandle, recorder: State<Recorder>, audio: Audio) -> R
 }
 
 fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> Result<(), String> {
-    let turn = recorder.turn.lock().unwrap();
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
     ensure_permission()?;
+    // Puede esperar a que la persona responda: va antes de tomar el turno, para no trabar la salida.
     if audio.microphone {
         platform::ensure_microphone()?;
+    }
+    let turn = recorder.turn.lock().unwrap();
+    if recorder.is_recording() {
+        return Err(BUSY.into());
     }
     let dir = app
         .path()

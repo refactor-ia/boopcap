@@ -56,13 +56,15 @@ impl Sounds {
                 }
             }
         });
+        // Si falla, descartarlo espera al hilo, que todavía tiene abierto el archivo.
+        let sounds = Self {
+            stop,
+            thread: Some(thread),
+        };
         started
             .recv()
             .map_err(|_| "no se pudo iniciar el audio".to_string())??;
-        Ok(Self {
-            stop,
-            thread: Some(thread),
-        })
+        Ok(sounds)
     }
 }
 

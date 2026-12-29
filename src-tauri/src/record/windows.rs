@@ -210,9 +210,12 @@ impl Recording {
         let Some(first) = encoder.first else {
             return Ok(());
         };
-        let position = mixer.position();
-        let samples = mixer.take(to_samples(until - first));
-        encoder.write_audio(&samples, position)
+        let until = to_samples(until - first);
+        while mixer.position() < until {
+            let position = mixer.position();
+            encoder.write_audio(&mixer.take(until), position)?;
+        }
+        Ok(())
     }
 
     /// `false` si no llegó ningún cuadro.
@@ -676,6 +679,33 @@ mod tests {
         let off = sound - 2 * i64::from(SAMPLE_RATE);
         assert!(off.abs() < i64::from(SAMPLE_RATE) / 20, "corrido: {off}");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// El video y el sonido comparten candado: si Media Foundation frenara al que va adelante, el
+    /// otro nunca lo alcanzaría.
+    #[test]
+    fn el_video_puede_adelantarse_al_sonido() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let path = std::env::temp_dir().join(format!("boopcap-b-{}.mp4", std::process::id()));
+            let mut encoder = Encoder::new(&path, 1920, 1080, true).unwrap();
+            let pixels = vec![128; 1920 * 1080 * 4];
+            // Cuatro veces el adelanto normal.
+            for frame in 0..4 * AUDIO_DELAY / FRAME_TIME {
+                encoder
+                    .write(&pixels, 70_000_000 + frame * FRAME_TIME)
+                    .unwrap();
+            }
+            encoder
+                .write_audio(&[0.0; 2 * CHANNELS * SAMPLE_RATE as usize], 0)
+                .unwrap();
+            encoder.finish().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("se trabó o falló al escribir");
     }
 
     #[test]

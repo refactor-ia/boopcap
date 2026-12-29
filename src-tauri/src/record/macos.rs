@@ -4,7 +4,7 @@ use std::{
     path::Path,
     ptr::NonNull,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
@@ -207,14 +207,14 @@ impl Writer {
             if repeat.seconds() > last.seconds() && self.video.isReadyForMoreMediaData() {
                 self.repeat(&sample, repeat, frame);
             }
-            if let Some(start) = self.start {
-                self.wait_audio();
-                self.write_audio(position(start, end))?;
-            }
+            self.video.markAsFinished();
+            let complete = match self.start {
+                Some(start) => self.finish_audio(position(start, end))?,
+                None => true,
+            };
             if let Some(sound) = &self.sound {
                 sound.input.markAsFinished();
             }
-            self.video.markAsFinished();
             self.writer.endSessionAtSourceTime(end);
             let (done, finished) = mpsc::channel();
             self.writer
@@ -224,10 +224,12 @@ impl Writer {
             finished
                 .recv_timeout(TIMEOUT)
                 .map_err(|_| "el sistema tardó demasiado en cerrar el video")?;
-            if self.writer.status() == AVAssetWriterStatus::Completed {
-                Ok(true)
-            } else {
+            if self.writer.status() != AVAssetWriterStatus::Completed {
                 Err(writer_error(&self.writer))
+            } else if !complete {
+                Err("el final quedó sin sonido".into())
+            } else {
+                Ok(true)
             }
         }
     }
@@ -258,26 +260,32 @@ impl Writer {
         // SAFETY: `Mutex` evita que dos hilos escriban.
         unsafe {
             // Si el codificador no da abasto, el audio espera en el mezclador.
-            if until <= sound.mixer.position() || !sound.input.isReadyForMoreMediaData() {
-                return Ok(());
-            }
-            let from = CMTime::new(sound.mixer.position(), SAMPLE_RATE as i32);
-            let sample = audio::sample(&sound.mixer.take(until), start.add(from))?;
-            if !sound.input.appendSampleBuffer(&sample) {
-                self.finished = true;
-                return Err(writer_error(&self.writer));
+            while until > sound.mixer.position() && sound.input.isReadyForMoreMediaData() {
+                let from = CMTime::new(sound.mixer.position(), SAMPLE_RATE as i32);
+                let sample = audio::sample(&sound.mixer.take(until), start.add(from))?;
+                if !sound.input.appendSampleBuffer(&sample) {
+                    self.finished = true;
+                    return Err(writer_error(&self.writer));
+                }
             }
         }
         Ok(())
     }
 
-    /// Al terminar, el audio pendiente tiene que entrar.
-    fn wait_audio(&self) {
-        let Some(sound) = &self.sound else { return };
-        for _ in 0..100 {
-            // SAFETY: solo consulta el estado.
-            if unsafe { sound.input.isReadyForMoreMediaData() } {
-                return;
+    /// Al terminar, el audio pendiente tiene que entrar. `false` si el codificador no dio abasto.
+    fn finish_audio(&mut self, until: i64) -> Result<bool, String> {
+        let limit = Instant::now() + TIMEOUT;
+        loop {
+            self.write_audio(until)?;
+            if self
+                .sound
+                .as_ref()
+                .is_none_or(|s| s.mixer.position() >= until)
+            {
+                return Ok(true);
+            }
+            if Instant::now() > limit {
+                return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(10));
         }

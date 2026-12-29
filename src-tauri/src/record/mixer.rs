@@ -10,6 +10,10 @@ pub const CHANNELS: usize = 2;
 /// cada temblor metería ruidos.
 const TOLERANCE: i64 = SAMPLE_RATE as i64 / 50;
 
+/// Lo máximo que puede adelantarse un sonido a lo ya entregado. Sin límite, un tiempo equivocado o un
+/// codificador frenado llenarían la memoria.
+const MAX_AHEAD: i64 = SAMPLE_RATE as i64 * 10;
+
 /// Las posiciones se cuentan en muestras por canal desde el comienzo del video.
 pub struct Mixer {
     tracks: Vec<Track>,
@@ -39,10 +43,13 @@ impl Mixer {
     /// Agrega audio estéreo intercalado que empezó a sonar en `at`.
     pub fn push(&mut self, track: usize, at: i64, samples: &[f32]) {
         let expected = self.end(track);
+        if at.max(expected).saturating_sub(self.position) > MAX_AHEAD {
+            return;
+        }
         let track = &mut self.tracks[track];
-        let gap = at - expected;
+        let gap = at.saturating_sub(expected);
         // Con la pista vacía no hay nada que seguir: vale el tiempo exacto.
-        let late = if gap.abs() < TOLERANCE && !track.samples.is_empty() {
+        let late = if gap.unsigned_abs() < TOLERANCE as u64 && !track.samples.is_empty() {
             0
         } else if gap > 0 {
             let silence = track.samples.len() + gap as usize * CHANNELS;
@@ -50,13 +57,15 @@ impl Mixer {
             0
         } else {
             // Ese tramo ya está ocupado o ya se entregó.
-            gap.unsigned_abs() as usize * CHANNELS
+            (gap.unsigned_abs() as usize).saturating_mul(CHANNELS)
         };
         track.samples.extend(samples.iter().skip(late));
     }
 
-    /// Entrega la mezcla hasta `until`. Lo que no llegó a tiempo queda en silencio.
+    /// Entrega la mezcla hasta `until`, de a un segundo como máximo. Lo que no llegó a tiempo queda
+    /// en silencio.
     pub fn take(&mut self, until: i64) -> Vec<f32> {
+        let until = until.min(self.position + i64::from(SAMPLE_RATE));
         let mut mix = vec![0.0; (until - self.position).max(0) as usize * CHANNELS];
         for track in &mut self.tracks {
             let ready = mix.len().min(track.samples.len());
@@ -101,6 +110,19 @@ mod tests {
         mixer.push(0, 5 + TOLERANCE, &[0.5; 2]);
         let mix = left(&mixer.take(6 + TOLERANCE));
         assert_eq!(mix.iter().position(|s| *s == 0.5), Some(TOLERANCE as usize));
+    }
+
+    #[test]
+    fn un_tiempo_absurdo_no_llena_la_memoria() {
+        let mut mixer = Mixer::new(1);
+        for at in [i64::MAX, i64::MIN, MAX_AHEAD + 1] {
+            mixer.push(0, at, &[0.5; 2]);
+            assert_eq!(mixer.end(0), 0);
+        }
+        // Una pausa larga, como la de una compu suspendida, sale de a tramos.
+        assert_eq!(mixer.take(i64::MAX).len(), SAMPLE_RATE as usize * CHANNELS);
+        mixer.push(0, i64::from(SAMPLE_RATE), &[0.5; 2]);
+        assert_eq!(mixer.take(i64::from(SAMPLE_RATE) + 1), [0.5; 2]);
     }
 
     #[test]
