@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
   import { onMount } from "svelte";
 
   type Source = { id: number; name: string };
@@ -10,6 +11,7 @@
   let message = $state("");
   let error = $state("");
   let busy = $state(false);
+  let shortcut = $state<{ keys: string; available: boolean }>();
 
   async function run(action: () => Promise<void>) {
     busy = true;
@@ -29,18 +31,30 @@
       sources = await invoke<Sources>("list_sources");
     });
 
-  const capture = (command: "capture_monitor" | "capture_window" | "capture_zone", id?: number) =>
-    run(async () => {
-      const result = await invoke<Capture | null>(command, { id });
-      // Se canceló la selección de zona.
-      if (!result) return;
-      const { path, copied } = result;
-      message = copied
-        ? `Copiada al portapapeles y guardada en ${path}`
-        : `Guardada en ${path}, pero no se pudo copiar al portapapeles.`;
-    });
+  function report(result: Capture | null) {
+    // Se canceló la selección de zona.
+    if (!result) return;
+    const { path, copied } = result;
+    message = copied
+      ? `Copiada al portapapeles y guardada en ${path}`
+      : `Guardada en ${path}, pero no se pudo copiar al portapapeles.`;
+  }
 
-  onMount(refresh);
+  const capture = (command: "capture_monitor" | "capture_window" | "capture_zone", id?: number) =>
+    run(async () => report(await invoke<Capture | null>(command, { id })));
+
+  onMount(() => {
+    refresh();
+    invoke<typeof shortcut>("shortcut_status").then((status) => (shortcut = status));
+    // Capturas que empezaron desde el atajo o el ícono de la barra.
+    const unlisten = listen<{ Ok: Capture | null } | { Err: string }>("zone-result", ({ payload }) =>
+      run(async () => {
+        if ("Err" in payload) throw payload.Err;
+        report(payload.Ok);
+      }),
+    );
+    return () => unlisten.then((stop) => stop());
+  });
 </script>
 
 <main>
@@ -53,6 +67,14 @@
   {#if message}<p role="status">{message}</p>{/if}
 
   <button disabled={busy} onclick={() => capture("capture_zone")}>Capturar zona</button>
+  {#if shortcut?.available}
+    <kbd>{shortcut.keys}</kbd>
+  {:else if shortcut}
+    <p class="error">
+      El atajo {shortcut.keys} no está disponible: puede que lo esté usando otra aplicación. Podés
+      capturar con este botón o desde el ícono de Boopcap en la barra.
+    </p>
+  {/if}
 
   <h2>Pantallas</h2>
   <ul>

@@ -4,29 +4,40 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
 use tauri::{
-    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-    ipc::Response,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent, ipc::Response,
 };
 use xcap::{
     Monitor,
     image::{RgbaImage, imageops},
 };
 
-use crate::capture::{Capture, HIDE_DELAY, ensure_permission, store};
+use crate::{
+    background::{MAIN, show_main},
+    capture::{BUSY, Capture, Captures, HIDE_DELAY, ensure_permission, store},
+};
 
 /// Si una página no carga, tampoco atiende Escape: pasado este tiempo se abandona la selección.
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Si la app sale del Dock enseguida de haber vuelto, macOS puede dejar íconos repetidos.
+/// tao y Electron esperan lo mismo.
+const DOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 const LABEL_PREFIX: &str = "zone-";
 
 /// Selección en curso. La consultan las ventanas que cubren cada pantalla.
 #[derive(Default)]
-pub struct Zone(Mutex<Option<Session>>);
+pub struct Zone {
+    session: Mutex<Option<Session>>,
+    /// Última vez que la app volvió al Dock. Solo cambia en macOS.
+    dock_shown: Mutex<Option<Instant>>,
+}
 
 struct Session {
     /// Una imagen por pantalla, tomada antes de oscurecerla.
@@ -65,28 +76,89 @@ struct Rect {
 
 /// Devuelve `None` si la persona canceló.
 #[tauri::command(async)]
-pub fn capture_zone(
-    app: AppHandle,
-    webview: WebviewWindow,
-    zone: State<Zone>,
-) -> Result<Option<Capture>, String> {
-    ensure_permission()?;
-    webview.hide().map_err(|e| e.to_string())?;
-    thread::sleep(HIDE_DELAY);
-    let image = select(&app, &zone);
-    // Pase lo que pase, se destapan las pantallas y vuelve la ventana.
-    close_overlays(&app);
-    *zone.0.lock().unwrap() = None;
-    let shown = webview.show().and_then(|()| webview.set_focus());
-    let capture = image?.map(|image| store(&app, &image)).transpose()?;
+pub fn capture_zone(app: AppHandle, captures: State<Captures>) -> Result<Option<Capture>, String> {
+    let _turn = captures.start().ok_or(BUSY)?;
+    capture(&app)
+}
+
+/// Empieza desde el atajo o el ícono. La página principal recibe el resultado como evento.
+pub fn start(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let captures = app.state::<Captures>();
+        let Some(_turn) = captures.start() else {
+            return;
+        };
+        let _ = app.emit_to(MAIN, "zone-result", capture(&app));
+    });
+}
+
+fn capture(app: &AppHandle) -> Result<Option<Capture>, String> {
+    if let Err(error) = ensure_permission() {
+        let _ = show_main(app);
+        return Err(error);
+    }
+    let main = app
+        .get_webview_window(MAIN)
+        .ok_or("No se encontró la ventana de Boopcap.")?;
+    let zone = app.state::<Zone>();
+    // Minimizada no estorba, y ocultarla la sacaría del Dock o de la barra de tareas.
+    let minimized = main.is_minimized().map_err(|e| e.to_string())?;
+    let was_visible = !minimized && main.is_visible().map_err(|e| e.to_string())?;
+
+    let image = select_without(&main, minimized, app, &zone);
+    // Pase lo que pase, se destapan las pantallas.
+    close_overlays(app);
+    *zone.session.lock().unwrap() = None;
+    #[cfg(target_os = "macos")]
+    leave_other_spaces(app, &zone);
+
+    let restored = restores_window(was_visible, image.is_err());
+    let shown = if restored { show_main(app) } else { Ok(()) };
+    let capture = image.and_then(|image| image.map(|image| store(app, &image)).transpose());
+    if !restored && restores_window(was_visible, capture.is_err()) {
+        let _ = show_main(app);
+    }
+    let capture = capture?;
     shown.map_err(|e| e.to_string())?;
     Ok(capture)
+}
+
+/// Si estaba oculta, la ventana solo aparece para mostrar un error.
+fn restores_window(was_visible: bool, failed: bool) -> bool {
+    was_visible || failed
+}
+
+/// Espera a que la ventana se oculte y, si hace falta, a que la app pueda volver a salir del Dock.
+fn hide_delay(since_dock_shown: Option<Duration>) -> Duration {
+    since_dock_shown.map_or(HIDE_DELAY, |elapsed| {
+        HIDE_DELAY.max(DOCK_INTERVAL.saturating_sub(elapsed))
+    })
+}
+
+fn select_without(
+    main: &WebviewWindow,
+    minimized: bool,
+    app: &AppHandle,
+    zone: &Zone,
+) -> Result<Option<RgbaImage>, String> {
+    if !minimized {
+        main.hide().map_err(|e| e.to_string())?;
+    }
+    let dock_shown = *zone.dock_shown.lock().unwrap();
+    thread::sleep(hide_delay(dock_shown.map(|shown| shown.elapsed())));
+    select(app, zone)
 }
 
 /// Píxeles RGBA de la pantalla que cubre la ventana que llama.
 #[tauri::command(async)]
 pub fn zone_image(webview: WebviewWindow, zone: State<Zone>) -> Result<Response, String> {
-    let images = zone.0.lock().unwrap().as_ref().map(|s| s.images.clone());
+    let images = zone
+        .session
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.images.clone());
     let pixels = images
         .zip(overlay_index(&webview))
         .and_then(|(images, index)| Some(images.get(index)?.as_raw().clone()))
@@ -96,7 +168,8 @@ pub fn zone_image(webview: WebviewWindow, zone: State<Zone>) -> Result<Response,
 
 #[tauri::command]
 pub fn zone_event(webview: WebviewWindow, zone: State<Zone>, event: ZoneEvent) {
-    if let (Some(session), Some(index)) = (&*zone.0.lock().unwrap(), overlay_index(&webview)) {
+    if let (Some(session), Some(index)) = (&*zone.session.lock().unwrap(), overlay_index(&webview))
+    {
         // Si nadie escucha, la selección ya terminó.
         let _ = session.events.send((index, event));
     }
@@ -119,10 +192,15 @@ fn select(app: &AppHandle, zone: &Zone) -> Result<Option<RgbaImage>, String> {
         .map_err(|e| format!("No se pudo capturar la pantalla: {e}"))?;
     let images = Arc::new(images);
     let (events, received) = channel();
-    *zone.0.lock().unwrap() = Some(Session {
+    *zone.session.lock().unwrap() = Some(Session {
         images: images.clone(),
         events: events.clone(),
     });
+    // macOS no deja que una app con ícono en el Dock ponga ventanas comunes sobre otra en pantalla
+    // completa. Se lo saca mientras dura la selección; `leave_other_spaces` lo devuelve.
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory)
+        .map_err(|e| format!("No se pudo abrir la selección de zona: {e}"))?;
     let overlays = monitors
         .iter()
         .zip(images.iter())
@@ -181,18 +259,34 @@ fn open_overlay(
     });
 
     #[cfg(target_os = "macos")]
-    cover_menu_bar(&overlay)?;
+    cover_screen(&overlay)?;
     Ok(overlay)
 }
 
-/// `always_on_top` queda por debajo de la barra de menú y del Dock.
+/// Ocultar la app le devuelve el foco a la que se estaba usando. Va antes de recuperar el Dock:
+/// volver con la app activa puede dejar la barra de menú sin responder.
 #[cfg(target_os = "macos")]
-fn cover_menu_bar(overlay: &WebviewWindow) -> tauri::Result<()> {
-    use objc2_app_kit::{NSScreenSaverWindowLevel, NSWindow};
+fn leave_other_spaces(app: &AppHandle, zone: &Zone) {
+    let _ = app.hide();
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    *zone.dock_shown.lock().unwrap() = Some(Instant::now());
+}
+
+/// `always_on_top` queda por debajo de la barra de menú y del Dock, y solo en el escritorio propio.
+#[cfg(target_os = "macos")]
+fn cover_screen(overlay: &WebviewWindow) -> tauri::Result<()> {
+    use objc2_app_kit::{NSScreenSaverWindowLevel, NSWindow, NSWindowCollectionBehavior};
     overlay.with_webview(|webview| {
         // SAFETY: Tauri ejecuta esto en el hilo principal y con la ventana viva.
         let window = unsafe { &*webview.ns_window().cast::<NSWindow>() };
         window.setLevel(NSScreenSaverWindowLevel);
+        window.setCollectionBehavior(
+            window.collectionBehavior()
+                | NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
+        // Al salir del Dock, macOS puede ocultar las ventanas de la app.
+        window.setCanHide(false);
     })
 }
 
@@ -235,6 +329,9 @@ fn wait_selection(
 }
 
 fn show_overlays(overlays: &[WebviewWindow]) -> tauri::Result<()> {
+    // Con la app oculta, macOS no les da el foco.
+    #[cfg(target_os = "macos")]
+    overlays[0].app_handle().show()?;
     for overlay in overlays {
         overlay.show()?;
     }
@@ -291,6 +388,26 @@ mod tests {
             width,
             height,
         })
+    }
+
+    #[test]
+    fn la_ventana_vuelve_si_estaba_visible_o_si_hay_un_error() {
+        assert!(restores_window(true, false));
+        assert!(restores_window(true, true));
+        assert!(restores_window(false, true));
+        assert!(!restores_window(false, false));
+    }
+
+    #[test]
+    fn espera_antes_de_volver_a_salir_del_dock() {
+        assert_eq!(hide_delay(None), HIDE_DELAY);
+        assert_eq!(hide_delay(Some(Duration::ZERO)), DOCK_INTERVAL);
+        assert_eq!(
+            hide_delay(Some(Duration::from_millis(400))),
+            Duration::from_millis(600)
+        );
+        assert_eq!(hide_delay(Some(Duration::from_millis(900))), HIDE_DELAY);
+        assert_eq!(hide_delay(Some(Duration::from_secs(60))), HIDE_DELAY);
     }
 
     #[test]
