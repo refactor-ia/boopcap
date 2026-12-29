@@ -10,6 +10,9 @@
   let message = $state("");
   let error = $state("");
   let busy = $state(false);
+  // Segundos grabados, o `undefined` si no se está grabando.
+  let recorded = $state<number>();
+  let stopping = $state(false);
   let shortcut = $state<{ keys: string; available: boolean }>();
 
   async function run(action: () => Promise<void>) {
@@ -36,8 +39,28 @@
       message = (await invoke<string | null>(command, { id })) ?? "";
     });
 
+  const record = (monitor: number) => run(() => invoke("start_recording", { monitor }));
+
+  // El resultado llega con el evento `recording-finished`.
+  function stopRecording() {
+    stopping = true;
+    invoke("stop_recording");
+  }
+
+  async function updateRecorded() {
+    const elapsed = await invoke<number | null>("recording_elapsed");
+    recorded = elapsed === null ? undefined : Math.floor(elapsed / 1000);
+  }
+
+  const clock = (seconds: number) =>
+    `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
   onMount(() => {
     refresh();
+    updateRecorded();
+    const timer = setInterval(() => {
+      if (recorded !== undefined) updateRecorded();
+    }, 1000);
     invoke<typeof shortcut>("shortcut_status").then((status) => (shortcut = status));
     // Capturas que empezaron desde el atajo o el ícono de la barra.
     const unlisten = listen<{ Ok: string | null } | { Err: string }>("zone-result", ({ payload }) =>
@@ -46,7 +69,22 @@
         message = payload.Ok ?? "";
       }),
     );
-    return () => unlisten.then((stop) => stop());
+    const unlistenStarted = listen("recording-started", updateRecorded);
+    const unlistenFinished = listen<{ Ok: string } | { Err: string }>(
+      "recording-finished",
+      ({ payload }) => {
+        recorded = undefined;
+        stopping = false;
+        message = "Ok" in payload ? payload.Ok : "";
+        error = "Err" in payload ? payload.Err : "";
+      },
+    );
+    return () => {
+      clearInterval(timer);
+      for (const pending of [unlisten, unlistenStarted, unlistenFinished]) {
+        pending.then((stop) => stop());
+      }
+    };
   });
 </script>
 
@@ -58,6 +96,15 @@
 
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if message}<p role="status">{message}</p>{/if}
+
+  {#if recorded !== undefined}
+    <p class="recording">
+      <span>● Grabando {clock(recorded)}</span>
+      <button disabled={stopping} onclick={stopRecording}>
+        {stopping ? "Guardando…" : "Detener grabación"}
+      </button>
+    </p>
+  {/if}
 
   <button disabled={busy} onclick={() => capture("capture_zone")}>Capturar zona</button>
   {#if shortcut?.available}
@@ -72,9 +119,16 @@
   <h2>Pantallas</h2>
   <ul>
     {#each sources.monitors as monitor (monitor.id)}
-      <li>
+      <li class="monitor">
         <button disabled={busy} onclick={() => capture("capture_monitor", monitor.id)}>
           {monitor.name}
+        </button>
+        <button
+          disabled={busy || recorded !== undefined}
+          aria-label="Grabar {monitor.name}"
+          onclick={() => record(monitor.id)}
+        >
+          Grabar
         </button>
       </li>
     {/each}
@@ -127,6 +181,22 @@
     width: 100%;
     padding: 0.6rem;
     text-align: left;
+  }
+
+  .monitor {
+    display: flex;
+    gap: 0.5rem;
+  }
+
+  .monitor button:last-child {
+    width: auto;
+  }
+
+  .recording {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-variant-numeric: tabular-nums;
   }
 
   p {

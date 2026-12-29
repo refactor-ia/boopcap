@@ -1,5 +1,6 @@
 mod background;
 mod capture;
+mod record;
 mod zone;
 
 use tauri::WindowEvent;
@@ -9,6 +10,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(capture::Captures::default())
         .manage(zone::Zone::default())
+        .manage(record::Recorder::default())
         .setup(background::setup)
         .on_window_event(|window, event| {
             // Cerrar la ventana principal no cierra la app: sigue en la barra.
@@ -27,18 +29,25 @@ pub fn run() {
             zone::zone_image,
             zone::zone_event,
             background::shortcut_status,
+            record::start_recording,
+            record::stop_recording,
+            record::recording_elapsed,
         ])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar Boopcap")
-        .run(|_app, _event| {
+        .run(|app, event| {
+            // Salir a mitad de una grabación la termina y la guarda.
+            if let tauri::RunEvent::Exit = event {
+                record::finish(app, None);
+            }
             // Clic en el ícono del Dock.
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows: false,
                 ..
-            } = _event
+            } = event
             {
-                background::open(_app);
+                background::open(app);
             }
         });
 }

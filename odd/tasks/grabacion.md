@@ -1,0 +1,49 @@
+# grabacion — Grabación de pantalla con audio y cámara
+
+Issue: refactor-ia/boopcap#12. Roadmap: #2.
+
+## Specs
+
+- S1 — Grabar una pantalla completa a MP4 en la carpeta de videos. Mientras graba hay un aviso visible. Se detiene desde la app, el ícono de la barra o un atajo.
+- S2 — Grabar una ventana o una zona elegida con el mouse.
+- S3 — Grabar el micrófono y el audio del sistema, cada uno opcional y sincronizado con el video.
+- S4 — Mostrar la cámara en una burbuja que sale en la grabación.
+- S5 — Pausar y reanudar sin que la pausa quede en el video. Si la app se cierra de golpe, queda un archivo que se puede abrir.
+- S6 — Sin un permiso necesario, la app lo avisa y no graba algo distinto de lo pedido.
+- S7 — En Windows el código compila y pasa los tests en CI. La prueba en una PC real queda afuera.
+
+## Tasks
+
+- [ ] T1 — S1, S6, S7: pantalla completa a MP4
+- [ ] T2 — S2: ventana y zona
+- [ ] T3 — S3, S6: micrófono y audio del sistema
+- [ ] T4 — S4, S6: cámara en una burbuja
+- [ ] T5 — S5: pausa y recuperación
+
+## Loop
+
+Cinco vueltas, una por tarea. Cada vuelta: implementar, probar con señales conocidas, revisar con Cortex y con la revisión nativa, corregir, pasar el CI y mergear. Lo que no se logra en su vuelta se anota con el motivo y no frena a la siguiente, salvo que dependa de eso.
+
+Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". Si está, no se repite. Solo se reabre con evidencia nueva, y se anota cuál.
+
+## Temas cerrados
+
+- C1 — Rust, Tauri 2 y Svelte (`captura-pantalla.md`, L1 y L4).
+- C2 — Windows sin prueba en una PC real; el CI es obligatorio.
+- C3 — CI en Mac Intel, sin LTO, con caché solo de `main` (`ci.md`).
+- C4 — La zona se elige con la selección que ya existe (`src-tauri/src/zone.rs`).
+- C5 — Los avisos y permisos de Mac los acepta solo Juan. Lo que dependa de uno nuevo se anota como no comprobado.
+- C6 — Las pruebas usan pantallas virtuales y señales generadas: no se graba la voz, la cámara ni la pantalla de Juan.
+
+## Log
+
+- L1 — Juan (2026-12-29) aprobó el alcance y pidió avanzar solo, en un loop de cinco vueltas, sin repetir temas cerrados, con Cortex y RDD completos.
+- L2 — Se confirma la opción nativa, sin los módulos de Cap. En Mac, ScreenCaptureKit y AVAssetWriter graban 1600×1000 y 2800×1800 en H.264: 8,00 s y 7,98 s para 8 s pedidos, también con la pantalla quieta, y una señal que cambia cada segundo cae cada segundo en el video.
+- L3 — En Windows se captura con `windows-capture`, pero se codifica directo con Media Foundation: el codificador de esa librería usa HEVC, encola cuadros sin límite e ignora los tiempos del audio.
+- L4 — La app pide macOS 14 o más nuevo: es lo que necesita ScreenCaptureKit para saber el tamaño real de lo que graba.
+- L5 — El atajo para detener es Cmd+Shift+1 en Mac y Ctrl+Shift+1 en Windows, y solo se ocupa mientras se graba. Más de 4K se achica. Boopcap no sale en sus videos en Mac; en Windows sí.
+- L6 — Probado con la app firmada en Mac: detener desde la app, salir a mitad de una grabación y desconectar la pantalla dejan un MP4 que se abre. Sin comprobar: el atajo y el ícono con un clic real, y el consumo con mucho movimiento.
+- L7 — Con toda la pantalla de 2800×1800 cambiando sin parar, en Mac: 527 cuadros en 20,01 s (26 por segundo), 42 MB de memoria y 0,32 s de CPU del proceso, sin contar el codificador del sistema.
+- L8 — Corregido: detener y salir enseguida podía trabar la app, porque el hilo que detenía esperaba al principal y el principal esperaba a ese hilo. La revisión nativa respondió que este cambio no la requiere (riesgo medio).
+- L9 — Cortex con NAN (`glm5.4` y `deepseek-v4-flash`), sin BLOCKING. Corregido: detener antes del primer cuadro dejaba un archivo vacío; en Mac el disco lleno no se avisaba hasta detener, y agregar un cuadro con el codificador ocupado podía cerrar la app. Descartado con el código de `windows-capture`: si el codificador de Windows no arranca, el error sí llega.
+- L10 — Probado en Mac con un disco de 5 MB: el corte se detecta al llenarse, pero el MP4 no se abre. Queda para T5. Sin comprobar: cambio de resolución y permiso quitado a mitad de una grabación.
