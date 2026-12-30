@@ -18,7 +18,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T2 — S2: ventana y zona
 - [x] T3 — S3, S6: micrófono y audio del sistema
 - [x] T4 — S4, S6: cámara en una burbuja
-- [ ] T5 — S5: pausa y recuperación
+- [x] T5 — S5: pausa y recuperación
 
 ## Loop
 
@@ -77,3 +77,7 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L38 — Cortex sobre T5 (`nan/glm5.4` y `nan/deepseek-v4-flash`), sin BLOCKING, y revisión nativa aprobada. Corregido: al detener en Mac con el codificador atrasado se perdían los últimos cuadros; ahora se espera hasta 10 s, alternando imagen y sonido, y si no alcanza se avisa. Con el cierre del archivo, detener puede tardar hasta 20 s en el peor caso. Probado frenando el codificador con un parche temporal: si se recupera, el video queda completo; si no, avisa y lo escrito se abre.
 - L39 — Límites aceptados en T5: con el codificador atrasado, los cuadros que faltaban se completan con una imagen más nueva; dos clics muy rápidos en Pausar pausan y reanudan. El tamaño no cambió de forma apreciable: 17 y 24 MB contra 19 y 25 MB en `main`, en 20 s con toda la pantalla en movimiento.
 - L40 — Corte: T5 supera las 400 líneas, pero va en un solo PR, porque la pausa y el ritmo parejo de los cuadros comparten el mismo escritor.
+- L41 — T5 mergeada en el PR 17 (`33d93ca`), con CI verde en Mac y Windows. La primera auditoría dio NO APTO por afirmaciones sin respaldo en el texto del PR; corregidas, la segunda dio APTO. Salir de la app en pausa deja un video que se abre.
+- L42 — Límite conocido: en un video cortado con `kill -9`, dos cuadros cerca del segundo 2 pueden compartir tiempo con el anterior. Se vio en Mac con la pantalla en movimiento y sonido. El video se lee entero.
+- L43 — Sin comprobar al terminar las cinco tareas: micrófono y cámara reales, con sus permisos y desconexiones; los atajos y el ícono con una pulsación o un clic real; la suspensión de la Mac, el cambio de resolución y el permiso de pantalla quitado mientras graba; y Windows en una PC real. S6 queda sin confirmar para micrófono y cámara, así que el issue #12 sigue abierto.
+- L44 — Faltan pruebas automáticas del botón de pausa, del contador y del final del sonido en Mac.
