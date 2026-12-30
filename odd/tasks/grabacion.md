@@ -12,6 +12,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - S6 — Sin un permiso necesario, la app lo avisa y no graba algo distinto de lo pedido.
 - S7 — En Windows el código compila y pasa los tests en CI. La prueba en una PC real queda afuera.
 - S8 — Al empezar a grabar una pantalla o una zona, si la burbuja está afuera, se mueve sola a la esquina de abajo a la izquierda de lo que se graba. Si ya está adentro, no se toca. Al grabar una ventana, donde la cámara no sale, se avisa.
+- S9 — El micrófono se graba con un volumen parejo, cerca del habitual en los videos para compartir, sin saturar y sin subir el ruido de fondo en los silencios.
 
 ## Tasks
 
@@ -21,6 +22,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T4 — S4, S6: cámara en una burbuja
 - [x] T5 — S5: pausa y recuperación
 - [x] T6 — S8: la burbuja va a lo que se graba
+- [x] T7 — S9: nivelar la voz
 
 ## Loop
 
@@ -92,3 +94,6 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L45 — Juan probó la app con micrófono y cámara reales: "grabo bien, la camara la levantó bien pero no aparece en la grabación. Te pregunto proque capaz es el funcionamiento esperado ... tengo que mover el marco de la camara dentro de la pantalla que estoy grabando?". Por las medidas, grabó la pantalla integrada; la burbuja estaba en otra. Propuesta aceptada ("hace ese cambio si"): S8 y T6.
 - L46 — T6 probada en Mac con la app firmada, una señal en lugar de la cámara y dos pantallas virtuales: la burbuja pasó de otra pantalla a la que se grababa, en escala 1 y 2, y sale desde el primer cuadro. También fue a una zona elegida con un arrastre simulado, y no se movió al grabar después la pantalla que ya la contenía. Al grabar una ventana no sale y aparece el aviso. Si no se la puede mover, no se empieza a grabar y se muestra el error. En Windows solo compila.
 - L47 — Revisión de T6. Descartado: que en Mac la burbuja quede mal al cambiar de escala; se midió de 2 a 1 y de 1 a 2 y quedó donde se pidió, porque la posición va en puntos. Límite aceptado: si la zona es más chica que la burbuja (220 puntos), la burbuja la tapa casi toda o entera, sin aviso; se la puede apagar.
+- L48 — Juan confirmó S3, S4, S6 y S8 con micrófono y cámara reales: la burbuja fue sola a la pantalla grabada, se lo ve y se lo entiende, y la voz va a la par de la boca. El video dura 28,6 s y se lee entero.
+- L49 — La voz de esa toma quedó en -31 LUFS. Propuesta aceptada ("si hacelo"): S9 y T7. Se nivela mientras se graba, solo el micrófono y sin opción para apagarlo. El ruido de fondo se estima con lo más bajo de los últimos 15 s, y solo se sube lo que lo supera por 9 dB; por eso un sonido sin pausas no se nivela.
+- L50 — Revisión de T7, sin BLOCKING. El limitador quedó medido con la voz real: baja más de 3 dB el 0,21 % del tiempo y 6,4 dB como máximo. Con tipeo simulado, la voz que sigue no queda más baja, pero las teclas suben unos 15 dB, como la voz; sin nadie hablando, hasta 20 dB. Límite aceptado: distinguir teclas de voz pide otro tipo de detección. También quedan: las pausas y los huecos no pasan por el nivelador, que al reanudar sigue hasta 0,4 s con el volumen anterior, y reserva memoria en cada tramo de audio.

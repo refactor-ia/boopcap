@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 
+use super::voice::Leveler;
+
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: usize = 2;
 
@@ -25,6 +27,8 @@ pub struct Mixer {
 struct Track {
     /// Intercaladas. La primera corresponde a `Mixer::position`.
     samples: VecDeque<f32>,
+    /// Solo el micrófono.
+    leveler: Option<Leveler>,
 }
 
 impl Mixer {
@@ -33,6 +37,12 @@ impl Mixer {
             tracks: (0..tracks).map(|_| Track::default()).collect(),
             position: 0,
         }
+    }
+
+    /// Nivela la voz de esa pista.
+    pub fn level_voice(mut self, track: usize) -> Self {
+        self.tracks[track].leveler = Some(Leveler::new());
+        self
     }
 
     /// Hasta dónde hay audio en una pista.
@@ -59,7 +69,11 @@ impl Mixer {
             // Ese tramo ya está ocupado o ya se entregó.
             (gap.unsigned_abs() as usize).saturating_mul(CHANNELS)
         };
-        track.samples.extend(samples.iter().skip(late));
+        let mut samples: Vec<f32> = samples.iter().skip(late).copied().collect();
+        if let Some(leveler) = &mut track.leveler {
+            leveler.process(&mut samples);
+        }
+        track.samples.extend(samples);
     }
 
     /// Entrega la mezcla hasta `until`, de a un segundo como máximo. Lo que no llegó a tiempo queda
