@@ -20,7 +20,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T3 — S3, S6: micrófono y audio del sistema
 - [x] T4 — S4, S6: cámara en una burbuja
 - [x] T5 — S5: pausa y recuperación
-- [ ] T6 — S8: la burbuja va a lo que se graba
+- [x] T6 — S8: la burbuja va a lo que se graba
 
 ## Loop
 
@@ -91,3 +91,4 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L44 — La pausa tiene pruebas automáticas de la cuenta de tiempos y, en Windows, del video. Faltan del botón de pausa, del contador y del final del sonido en Mac.
 - L45 — Juan probó la app con micrófono y cámara reales: "grabo bien, la camara la levantó bien pero no aparece en la grabación. Te pregunto proque capaz es el funcionamiento esperado ... tengo que mover el marco de la camara dentro de la pantalla que estoy grabando?". Por las medidas, grabó la pantalla integrada; la burbuja estaba en otra. Propuesta aceptada ("hace ese cambio si"): S8 y T6.
 - L46 — T6 probada en Mac con la app firmada, una señal en lugar de la cámara y dos pantallas virtuales: la burbuja pasó de otra pantalla a la que se grababa, en escala 1 y 2, y sale desde el primer cuadro. También fue a una zona elegida con un arrastre simulado, y no se movió al grabar después la pantalla que ya la contenía. Al grabar una ventana no sale y aparece el aviso. Si no se la puede mover, no se empieza a grabar y se muestra el error. En Windows solo compila.
+- L47 — Revisión de T6. Descartado: que en Mac la burbuja quede mal al cambiar de escala; se midió de 2 a 1 y de 1 a 2 y quedó donde se pidió, porque la posición va en puntos. Límite aceptado: si la zona es más chica que la burbuja (220 puntos), la burbuja la tapa casi toda o entera, sin aviso; se la puede apagar.
