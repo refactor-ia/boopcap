@@ -9,16 +9,22 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{
+    AppHandle, Manager, State, WebviewWindow, async_runtime::spawn_blocking, ipc::Response,
+};
 use xcap::{
     Monitor, Window,
-    image::{ImageFormat, RgbaImage},
+    image::{ImageFormat, RgbaImage, imageops},
 };
 
-use crate::background::show_main;
+use crate::{background::show_main, record};
 
 /// Tiempo para que el sistema termine de ocultar la ventana de Boopcap.
 pub const HIDE_DELAY: Duration = Duration::from_millis(300);
+
+/// Medidas máximas de una miniatura, en píxeles.
+const THUMBNAIL_WIDTH: u32 = 480;
+const THUMBNAIL_HEIGHT: u32 = 300;
 
 /// Se avisa solo a quien usa un botón: el atajo y el ícono no hacen nada si hay otra en curso.
 pub const BUSY: &str = "Ya hay una captura en curso.";
@@ -42,7 +48,8 @@ impl Captures {
 #[derive(Serialize)]
 pub struct Source {
     id: u32,
-    name: String,
+    title: String,
+    detail: String,
 }
 
 #[derive(Serialize)]
@@ -65,10 +72,10 @@ pub fn list_sources() -> Result<Sources, String> {
         .map_err(|e| format!("No se pudieron listar las pantallas: {e}"))?
         .iter()
         .filter_map(|m| {
-            let name = m.friendly_name().or_else(|_| m.name()).ok()?;
             Some(Source {
                 id: m.id().ok()?,
-                name: format!("{name} ({} × {})", m.width().ok()?, m.height().ok()?),
+                title: m.friendly_name().or_else(|_| m.name()).ok()?,
+                detail: format!("{} × {}", m.width().ok()?, m.height().ok()?),
             })
         })
         .collect();
@@ -91,8 +98,55 @@ fn window_source(window: &Window) -> Option<Source> {
     }
     Some(Source {
         id: window.id().ok()?,
-        name: format!("{} — {title}", window.app_name().ok()?),
+        title: window.app_name().ok()?,
+        detail: title,
     })
+}
+
+/// Imagen chica de una pantalla o una ventana, en PNG. Nunca pasa por el disco.
+///
+/// Va en un hilo aparte porque una ventana colgada puede demorar la captura, y no tiene que frenar
+/// a los demás comandos.
+#[tauri::command]
+pub async fn thumbnail(
+    captures: State<'_, Captures>,
+    source: record::Source,
+) -> Result<Response, String> {
+    // No toma el turno: una miniatura no tiene que impedir una captura.
+    drop(captures.start().ok_or(BUSY)?);
+    ensure_permission()?;
+    spawn_blocking(move || {
+        let image = match source {
+            record::Source::Monitor { id } => monitor_image(id),
+            record::Source::Window { id } => window_image(id),
+            record::Source::Zone { .. } => Err("Una zona no tiene miniatura.".into()),
+        }?;
+        thumbnail_png(&image).map(Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn thumbnail_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    let (width, height) =
+        thumbnail_size(image.width(), image.height()).ok_or("La imagen está vacía.")?;
+    let mut png = io::Cursor::new(Vec::new());
+    imageops::thumbnail(image, width, height)
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(png.into_inner())
+}
+
+/// Mantiene la proporción y nunca agranda. Devuelve `None` si no hay imagen.
+fn thumbnail_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let scale = (f64::from(THUMBNAIL_WIDTH) / f64::from(width))
+        .min(f64::from(THUMBNAIL_HEIGHT) / f64::from(height))
+        .min(1.0);
+    let fit = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
+    Some((fit(width), fit(height)))
 }
 
 #[tauri::command(async)]
@@ -120,14 +174,7 @@ pub fn capture_window(
 ) -> Result<String, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
-    let window = Window::all()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .find(|w| w.id().is_ok_and(|w| w == id))
-        .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?;
-    let image = window
-        .capture_image()
-        .map_err(|e| format!("No se pudo capturar la ventana: {e}"))?;
+    let image = window_image(id)?;
     let saved = store(&app, &image);
     // Si la cerraron mientras tanto, la ventana vuelve para mostrar el aviso.
     let shown = if needs_notice(&saved) {
@@ -136,6 +183,16 @@ pub fn capture_window(
         Ok(())
     };
     finish(saved, shown)
+}
+
+fn window_image(id: u32) -> Result<RgbaImage, String> {
+    Window::all()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .find(|w| w.id().is_ok_and(|w| w == id))
+        .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?
+        .capture_image()
+        .map_err(|e| format!("No se pudo capturar la ventana: {e}"))
 }
 
 fn monitor_image(id: u32) -> Result<RgbaImage, String> {
@@ -309,6 +366,43 @@ mod tests {
             assert!(failed.join().is_err());
         });
         assert!(captures.start().is_some());
+    }
+
+    #[test]
+    fn la_miniatura_entra_en_el_maximo_y_mantiene_la_proporcion() {
+        for (size, expected) in [
+            // Limita el ancho, limita el alto y las dos a la vez.
+            ((3840, 2160), (480, 270)),
+            ((1080, 1920), (169, 300)),
+            ((960, 600), (480, 300)),
+            // Lo que ya entra no se agranda.
+            ((480, 300), (480, 300)),
+            ((1, 1), (1, 1)),
+            // Una franja no se queda sin alto ni sin ancho.
+            ((5000, 1), (480, 1)),
+            ((1, 5000), (1, 300)),
+        ] {
+            assert_eq!(thumbnail_size(size.0, size.1), Some(expected), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn una_imagen_vacia_no_tiene_miniatura() {
+        for (width, height) in [(0, 0), (0, 5), (5, 0)] {
+            assert_eq!(thumbnail_size(width, height), None);
+            assert!(thumbnail_png(&RgbaImage::new(width, height)).is_err());
+        }
+    }
+
+    #[test]
+    fn la_miniatura_es_un_png_con_los_colores_de_la_imagen() {
+        let blue = Rgba([0, 0, 255, 255]);
+        for (size, expected) in [((960, 540), (480, 270)), ((1, 1), (1, 1))] {
+            let png = thumbnail_png(&RgbaImage::from_pixel(size.0, size.1, blue)).unwrap();
+            assert_eq!(image::guess_format(&png).unwrap(), ImageFormat::Png);
+            let small = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(small, RgbaImage::from_pixel(expected.0, expected.1, blue));
+        }
     }
 
     #[test]

@@ -1,12 +1,25 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { onMount } from "svelte";
+  import { getCurrentWindow } from "@tauri-apps/api/window";
+  import { onMount, tick } from "svelte";
+  import "../app.css";
+  import Icon, { type IconName } from "$lib/Icon.svelte";
 
-  type Source = { id: number; name: string };
-  type Sources = { monitors: Source[]; windows: Source[] };
+  type Listed = { id: number; title: string; detail: string };
+  type Source = Listed & { type: "monitor" | "window"; key: string };
 
-  let sources = $state<Sources>({ monitors: [], windows: [] });
+  /** Una ventana colgada puede no responder: se sigue con las demás. */
+  const THUMBNAIL_TIMEOUT = 3000;
+  const ZONE = "zone";
+  const names = { monitor: "pantalla", window: "ventana" };
+
+  let monitors = $state<Source[]>([]);
+  let windows = $state<Source[]>([]);
+  let listed = $state(false);
+  let thumbnails = $state<Record<string, string>>({});
+  let mode = $state<"capture" | "record">("record");
+  let picked = $state<string>();
   let message = $state("");
   let error = $state("");
   let busy = $state(false);
@@ -17,8 +30,27 @@
   let audio = $state({ microphone: true, system: false });
   let camera = $state(false);
   let shortcut = $state<{ keys: string; available: boolean }>();
+  let pauseButton = $state<HTMLButtonElement>();
+  let confirmButton = $state<HTMLButtonElement>();
+
+  const recording = $derived(recorded !== undefined);
+  // Si lo elegido ya no está, no se elige otra cosa por la persona.
+  const source = $derived([...monitors, ...windows].find(({ key }) => key === picked));
+  const target = $derived(picked === ZONE ? "zona" : source && names[source.type]);
+
+  /** Un botón que se deshabilita o desaparece pierde el foco, y con él el lugar de quien usa el teclado. */
+  async function keepFocus(element: HTMLElement | null | undefined) {
+    await tick();
+    const active = document.activeElement;
+    if (!active || active === document.body || active.matches(":disabled")) element?.focus();
+  }
+
+  $effect(() => {
+    keepFocus(recording ? pauseButton : confirmButton);
+  });
 
   async function run(action: () => Promise<void>) {
+    const focused = document.activeElement as HTMLElement | null;
     busy = true;
     error = "";
     message = "";
@@ -28,26 +60,105 @@
       error = String(e);
     } finally {
       busy = false;
+      keepFocus(focused);
     }
   }
 
-  const refresh = () =>
-    run(async () => {
-      sources = await invoke<Sources>("list_sources");
-    });
+  let refreshing = false;
+  let refreshAgain = false;
+  // Pedidos sin respuesta: no se repiten, para no acumularlos sobre una ventana colgada.
+  const waiting = new Set<string>();
 
-  // Sin aviso, se canceló la selección de zona.
-  const capture = (command: "capture_monitor" | "capture_window" | "capture_zone", id?: number) =>
-    run(async () => {
-      message = (await invoke<string | null>(command, { id })) ?? "";
-    });
+  /** Una tanda por vez: si se pide otra, la actual se corta y se empieza de nuevo. */
+  async function refresh() {
+    refreshAgain = true;
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      while (refreshAgain) {
+        refreshAgain = false;
+        const sources = await invoke<{ monitors: Listed[]; windows: Listed[] }>("list_sources");
+        const typed = (type: Source["type"]) => (source: Listed) => ({
+          ...source,
+          type,
+          key: `${type}-${source.id}`,
+        });
+        monitors = sources.monitors.map(typed("monitor"));
+        windows = sources.windows.map(typed("window"));
+        picked ??= monitors[0]?.key;
+        listed = true;
+        await refreshThumbnails([...monitors, ...windows]);
+      }
+    } catch (e) {
+      listed = false;
+      error = String(e);
+    } finally {
+      refreshing = false;
+    }
+  }
 
-  const record = (type: "monitor" | "window", id: number) =>
-    run(async () => {
-      await invoke("start_recording", { source: { type, id }, audio });
-      if (type === "window" && camera) message = "La cámara no sale al grabar una ventana.";
-    });
-  const recordZone = () => run(() => invoke("record_zone", { audio }));
+  async function refreshThumbnails(sources: Source[]) {
+    for (const key of Object.keys(thumbnails)) {
+      if (!sources.some((source) => source.key === key)) setThumbnail(key);
+    }
+    for (const { type, id, key } of sources) {
+      if (refreshAgain || busy || recording) return;
+      if (waiting.has(key)) continue;
+      waiting.add(key);
+      const image = invoke<ArrayBuffer>("thumbnail", { source: { type, id } }).finally(() =>
+        waiting.delete(key),
+      );
+      const timeout = new Promise<never>((_, reject) => setTimeout(reject, THUMBNAIL_TIMEOUT));
+      try {
+        const png = await Promise.race([image, timeout]);
+        setThumbnail(key, URL.createObjectURL(new Blob([png], { type: "image/png" })));
+      } catch {
+        // La tarjeta queda con su ícono y se puede elegir igual.
+        setThumbnail(key);
+      }
+    }
+  }
+
+  function setThumbnail(key: string, url?: string) {
+    if (thumbnails[key]) URL.revokeObjectURL(thumbnails[key]);
+    if (url) thumbnails[key] = url;
+    else delete thumbnails[key];
+  }
+
+  /**
+   * Renovación sin que nadie la pida. Si la última lista falló no insiste: sin permiso, el pedido
+   * del sistema le saca el foco a la ventana y volvería a aparecer cada vez que lo recupera.
+   */
+  function autoRefresh() {
+    if (listed && !busy && !recording) refresh();
+  }
+
+  function refreshByHand() {
+    error = "";
+    message = "";
+    refresh();
+  }
+
+  async function confirm() {
+    if (mode === "capture") {
+      // Sin aviso, se canceló la selección de zona.
+      await run(async () => {
+        const saved = source
+          ? await invoke<string>(`capture_${source.type}`, { id: source.id })
+          : await invoke<string | null>("capture_zone");
+        message = saved ?? "";
+      });
+    } else {
+      await run(async () => {
+        if (!source) return invoke("record_zone", { audio });
+        const { type, id } = source;
+        await invoke("start_recording", { source: { type, id }, audio });
+        if (type === "window" && camera) message = "La cámara no sale al grabar una ventana.";
+      });
+      await updateRecorded();
+    }
+    autoRefresh();
+  }
 
   const toggleCamera = () =>
     run(async () => {
@@ -77,189 +188,498 @@
     `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 
   onMount(() => {
-    refresh();
-    updateRecorded();
+    // Primero se sabe si se está grabando: en ese caso no se piden miniaturas.
+    updateRecorded().finally(refresh);
     invoke<boolean>("camera_visible").then((visible) => (camera = visible));
     const timer = setInterval(() => {
-      if (recorded !== undefined) updateRecorded();
+      if (recording) updateRecorded();
     }, 1000);
     invoke<typeof shortcut>("shortcut_status").then((status) => (shortcut = status));
-    // Capturas que empezaron desde el atajo o el ícono de la barra.
-    const unlisten = listen<{ Ok: string | null } | { Err: string }>("zone-result", ({ payload }) =>
-      run(async () => {
-        if ("Err" in payload) throw payload.Err;
-        message = payload.Ok ?? "";
+    const listeners = [
+      getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+        if (focused) autoRefresh();
       }),
-    );
-    const unlistenCamera = listen("camera-closed", () => (camera = false));
-    const unlistenChanged = listen("recording-changed", updateRecorded);
-    const unlistenFinished = listen<{ Ok: string } | { Err: string }>(
-      "recording-finished",
-      ({ payload }) => {
+      // Capturas que empezaron desde el atajo o el ícono de la barra.
+      listen<{ Ok: string | null } | { Err: string }>("zone-result", async ({ payload }) => {
+        await run(async () => {
+          if ("Err" in payload) throw payload.Err;
+          message = payload.Ok ?? "";
+        });
+        if (!document.hidden) autoRefresh();
+      }),
+      listen("camera-closed", () => (camera = false)),
+      listen("recording-changed", updateRecorded),
+      listen<{ Ok: string } | { Err: string }>("recording-finished", ({ payload }) => {
         recorded = undefined;
         stopping = false;
         message = "Ok" in payload ? payload.Ok : "";
         error = "Err" in payload ? payload.Err : "";
-      },
-    );
+        if (!document.hidden) autoRefresh();
+      }),
+    ];
     return () => {
       clearInterval(timer);
-      for (const pending of [unlisten, unlistenCamera, unlistenChanged, unlistenFinished]) {
-        pending.then((stop) => stop());
-      }
+      for (const pending of listeners) pending.then((stop) => stop());
+      for (const key of Object.keys(thumbnails)) setThumbnail(key);
     };
   });
 </script>
 
-<main>
-  <header>
-    <h1>Boopcap</h1>
-    <button onclick={refresh} disabled={busy}>Actualizar</button>
-  </header>
+<!-- Con `tabindex`, Tab llega a los controles aunque en macOS esté apagada la navegación con teclado. -->
 
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if message}<p role="status">{message}</p>{/if}
-
-  {#if recorded !== undefined}
-    <p class="recording">
-      <span>{paused ? "En pausa" : "● Grabando"} {clock(recorded)}</span>
-      <button disabled={stopping} onclick={() => invoke("toggle_pause")}>
-        {paused ? "Reanudar" : "Pausar"}
-      </button>
-      <button disabled={stopping} onclick={stopRecording}>
-        {stopping ? "Guardando…" : "Detener grabación"}
-      </button>
-    </p>
-  {/if}
-
-  <button disabled={busy} onclick={() => capture("capture_zone")}>Capturar zona</button>
-  <button disabled={busy || recorded !== undefined} onclick={recordZone}>Grabar zona</button>
-  {#if shortcut?.available}
-    <kbd>{shortcut.keys}</kbd>
-  {:else if shortcut}
-    <p class="error">
-      El atajo {shortcut.keys} no está disponible: puede que lo esté usando otra aplicación. Podés
-      capturar con este botón o desde el ícono de Boopcap en la barra.
-    </p>
-  {/if}
-
-  <fieldset disabled={busy || recorded !== undefined}>
-    <legend>Sonido de las grabaciones</legend>
-    <label><input type="checkbox" bind:checked={audio.microphone} /> Micrófono</label>
-    <label><input type="checkbox" bind:checked={audio.system} /> Audio del sistema</label>
-  </fieldset>
+{#snippet modeOption(value: typeof mode, label: string)}
   <label>
-    <input type="checkbox" bind:checked={camera} disabled={busy} onchange={toggleCamera} />
-    Mostrar la cámara
+    <input type="radio" name="mode" {value} bind:group={mode} tabindex="0" />
+    <Icon name={value} />{label}
   </label>
-  {#if camera}
-    <p>
-      Arrastrá la burbuja a donde quieras. Si al empezar está afuera de la pantalla o la zona que
-      grabás, se mueve sola adentro. No sale al grabar una ventana.
+{/snippet}
+
+{#snippet switchFace(icon: IconName, label: string)}
+  <Icon name={icon} /><span>{label}</span><span class="track"></span>
+{/snippet}
+
+{#snippet card(key: string, icon: IconName, title: string, detail: string)}
+  <label class="card" title="{title} — {detail}">
+    <input type="radio" name="source" value={key} bind:group={picked} tabindex="0" />
+    <span class="picture">
+      {#if thumbnails[key]}
+        <img src={thumbnails[key]} alt="" />
+      {:else}
+        <Icon name={icon} size={36} />
+      {/if}
+    </span>
+    <span class="name">{title}</span>
+    <span class="name muted">{detail}</span>
+  </label>
+{/snippet}
+
+<main>
+  <div class="top">
+    {#if recorded !== undefined}
+      <section class="recording" aria-label="Grabación en curso">
+        <p role="status"><span class={["dot", { paused }]}></span>{paused ? "En pausa" : "Grabando"}</p>
+        <span class="clock">{clock(recorded)}</span>
+        <div class="actions">
+          <button
+            bind:this={pauseButton}
+            disabled={stopping}
+            onclick={() => invoke("toggle_pause")}
+            tabindex="0"
+          >
+            <Icon name={paused ? "resume" : "pause"} />{paused ? "Reanudar" : "Pausar"}
+          </button>
+          <button class="primary" disabled={stopping} onclick={stopRecording} tabindex="0">
+            <Icon name="stop" />{stopping ? "Guardando…" : "Detener grabación"}
+          </button>
+        </div>
+      </section>
+    {/if}
+    <div role="alert">{#if error}<p class="notice error">{error}</p>{/if}</div>
+    <div role="status">{#if message}<p class="notice">{message}</p>{/if}</div>
+  </div>
+
+  <div class="middle">
+    <div class="controls">
+      <h1>Boopcap<span class="cursor" aria-hidden="true">_</span></h1>
+      <div class="modes" role="radiogroup" aria-label="Qué hacer">
+        {@render modeOption("capture", "Capturar")}
+        {@render modeOption("record", "Grabar")}
+      </div>
+      {#if mode === "record"}
+        <div>
+          <fieldset disabled={busy || recording} aria-label="Sonido de las grabaciones">
+            <label class="switch">
+              <input type="checkbox" role="switch" bind:checked={audio.microphone} tabindex="0" />
+              {@render switchFace("microphone", "Micrófono")}
+            </label>
+            <label class="switch">
+              <input type="checkbox" role="switch" bind:checked={audio.system} tabindex="0" />
+              {@render switchFace("system", "Audio del sistema")}
+            </label>
+          </fieldset>
+          <label class="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              bind:checked={camera}
+              disabled={busy}
+              onchange={toggleCamera}
+              tabindex="0"
+            />
+            {@render switchFace("camera", "Cámara")}
+          </label>
+          {#if camera}
+            <p class="muted help">
+              {#if source?.type === "window"}
+                La cámara no sale al grabar una ventana.
+              {:else}
+                Arrastrá la burbuja a donde quieras. Si al empezar está afuera de la pantalla o la
+                zona que grabás, se mueve sola adentro. No sale al grabar una ventana.
+              {/if}
+            </p>
+          {/if}
+        </div>
+      {:else}
+        <p class="muted">La captura se copia al portapapeles y se guarda en Imágenes.</p>
+      {/if}
+    </div>
+
+    <div class="sources">
+      <header>
+        <h2 id="screens">Pantallas y zona.</h2>
+        <button disabled={busy} onclick={refreshByHand} tabindex="0">Actualizar</button>
+      </header>
+      <div class="group" role="radiogroup" aria-label="Pantalla, zona o ventana">
+        <div class="cards" role="group" aria-labelledby="screens">
+          {#each monitors as { key, title, detail } (key)}
+            {@render card(key, "monitor", title, detail)}
+          {/each}
+          {@render card(
+            ZONE,
+            "zone",
+            "Elegir zona",
+            mode === "capture" && shortcut?.available ? shortcut.keys : "La marcás al empezar",
+          )}
+        </div>
+        {#if shortcut && !shortcut.available}
+          <p class="error">
+            El atajo {shortcut.keys} no está disponible: puede que lo esté usando otra aplicación.
+            Podés capturar desde esta ventana o desde el ícono de Boopcap en la barra.
+          </p>
+        {/if}
+        <h2 id="windows">Ventanas.</h2>
+        <div class="cards" role="group" aria-labelledby="windows">
+          {#each windows as { key, title, detail } (key)}
+            {@render card(key, "window", title, detail)}
+          {:else}
+            {#if listed}<p class="muted">No hay ventanas para capturar.</p>{/if}
+          {/each}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="confirm">
+    <p class="muted picked" title={source && `${source.title} — ${source.detail}`}>
+      {#if source}
+        {source.title} — {source.detail}
+      {:else if target}
+        Marcás el área en la pantalla al empezar.
+      {:else}
+        Elegí una pantalla, una zona o una ventana.
+      {/if}
     </p>
-  {/if}
-
-  <h2>Pantallas</h2>
-  <ul>
-    {#each sources.monitors as monitor (monitor.id)}
-      <li>
-        <button disabled={busy} onclick={() => capture("capture_monitor", monitor.id)}>
-          {monitor.name}
-        </button>
-        <button
-          disabled={busy || recorded !== undefined}
-          aria-label="Grabar {monitor.name}"
-          onclick={() => record("monitor", monitor.id)}
-        >
-          Grabar
-        </button>
-      </li>
-    {/each}
-  </ul>
-
-  <h2>Ventanas</h2>
-  <ul>
-    {#each sources.windows as window (window.id)}
-      <li>
-        <button disabled={busy} onclick={() => capture("capture_window", window.id)}>
-          {window.name}
-        </button>
-        <button
-          disabled={busy || recorded !== undefined}
-          aria-label="Grabar {window.name}"
-          onclick={() => record("window", window.id)}
-        >
-          Grabar
-        </button>
-      </li>
-    {:else}
-      <li>No hay ventanas para capturar.</li>
-    {/each}
-  </ul>
+    <button
+      class="primary"
+      bind:this={confirmButton}
+      disabled={busy || !target || (mode === "record" && recording)}
+      onclick={confirm}
+      tabindex="0"
+    >
+      <Icon name={mode} />{mode === "record" ? "Grabar" : "Capturar"}
+      {target}
+    </button>
+  </div>
 </main>
 
 <style>
-  :global(:root) {
-    font-family: system-ui, sans-serif;
-    color-scheme: light dark;
+  main {
+    display: grid;
+    grid-template:
+      "controls top" auto
+      "controls sources" minmax(0, 1fr)
+      "confirm sources" auto / 264px minmax(0, 1fr);
+    height: 100vh;
   }
 
-  main {
-    max-width: 40rem;
-    margin: 0 auto;
-    padding: 1rem;
+  .top {
+    grid-area: top;
+    max-height: 45vh;
+    overflow-y: auto;
+  }
+
+  .middle {
+    display: contents;
+  }
+
+  .controls {
+    display: flex;
+    flex-direction: column;
+    grid-area: controls;
+    gap: 24px;
+    padding: 24px;
+    overflow-y: auto;
+    background: var(--background-2);
+  }
+
+  .sources {
+    grid-area: sources;
+    padding: 24px;
+    overflow-y: auto;
+  }
+
+  .confirm {
+    display: grid;
+    grid-area: confirm;
+    gap: 12px;
+    padding: 16px 24px 24px;
+    background: var(--background-2);
+  }
+
+  .muted {
+    color: var(--text-2);
+  }
+
+  .error {
+    color: var(--video-signal-problem);
+  }
+
+  .cursor {
+    color: var(--accent-spark);
+    font-family: var(--font-mono);
+    font-weight: 400;
+    animation: blink 1s steps(1) infinite;
+  }
+
+  @keyframes blink {
+    50% {
+      opacity: 0;
+    }
+  }
+
+  .notice {
+    margin: 16px 24px 0;
+    padding: 12px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    background: var(--background-2);
+  }
+
+  .notice.error {
+    border-color: var(--video-signal-problem);
+  }
+
+  .recording {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 16px;
+    margin: 16px 24px 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-main);
+    background: var(--background-2);
+  }
+
+  .dot {
+    display: inline-block;
+    width: 12px;
+    height: 12px;
+    margin-right: 8px;
+    border-radius: var(--radius-round);
+    background: var(--video-signal-problem);
+    animation: blink 1s steps(1) infinite;
+  }
+
+  .dot.paused {
+    border-radius: 2px;
+    background: var(--accent-spark);
+    animation: none;
+  }
+
+  .clock {
+    font: 32px/1 var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-left: auto;
+  }
+
+  label {
+    position: relative;
+    cursor: pointer;
+    transition: var(--hover);
+  }
+
+  label:has(:disabled) {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  /* Cubre toda la etiqueta y no se ve: el estado lo muestra lo que tiene al lado. */
+  input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+
+  .modes {
+    display: flex;
+    padding: 4px;
+    border-radius: var(--radius-small);
+    background: var(--background);
+  }
+
+  .modes label {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 40px;
+    border-radius: var(--radius-small);
+    color: var(--text-2);
+    font-weight: 500;
+  }
+
+  .modes label:has(:checked) {
+    background: var(--background-3);
+    box-shadow: inset 0 0 0 1px var(--video-accent);
+    color: var(--text);
+  }
+
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 8px;
+    border-radius: var(--radius-small);
+  }
+
+  .track {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    margin-left: auto;
+    border: 1px solid var(--text-2);
+    border-radius: var(--radius-round);
+    transition: var(--hover);
+  }
+
+  .track::after {
+    position: absolute;
+    top: 3px;
+    left: 3px;
+    width: 12px;
+    height: 12px;
+    border-radius: var(--radius-round);
+    background: var(--text-2);
+    content: "";
+    transition: var(--hover);
+  }
+
+  .switch :checked ~ .track {
+    border-color: var(--video-accent);
+    background: var(--brand-500);
+  }
+
+  .switch :checked ~ .track::after {
+    left: 19px;
+    background: var(--text);
+  }
+
+  .help {
+    padding: 8px 8px 0;
   }
 
   header {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    margin-bottom: 16px;
   }
 
-  h2 {
-    font-size: 1rem;
-  }
-
-  ul {
+  .group {
     display: grid;
-    gap: 0.5rem;
-    padding: 0;
-    list-style: none;
+    gap: 16px;
   }
 
-  li button {
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 16px;
+  }
+
+  .card {
+    display: grid;
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-main);
+  }
+
+  .card:has(:checked) {
+    border-color: var(--video-accent);
+    background: var(--background-3);
+    box-shadow: var(--glow-md);
+  }
+
+  .picture {
+    display: grid;
+    height: 112px;
+    margin-bottom: 8px;
+    overflow: hidden;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    background: var(--background-2);
+  }
+
+  img {
     width: 100%;
-    padding: 0.6rem;
-    text-align: left;
+    height: 110px;
+    object-fit: contain;
   }
 
-  li {
-    display: flex;
-    gap: 0.5rem;
+  .name {
+    padding: 0 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  li button:last-child {
-    width: auto;
+  .picked {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
   }
 
-  fieldset {
-    display: flex;
-    gap: 1rem;
-    margin-top: 1rem;
+  @media (hover: hover) {
+    label:not(:has(:disabled)):hover {
+      background: var(--background-3);
+      color: var(--text);
+    }
   }
 
-  .recording {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-variant-numeric: tabular-nums;
-  }
+  @media (max-width: 760px) {
+    main {
+      grid-template: "top" auto "middle" minmax(0, 1fr) "confirm" auto / minmax(0, 1fr);
+    }
 
-  p {
-    overflow-wrap: anywhere;
-  }
+    .middle {
+      display: block;
+      grid-area: middle;
+      overflow-y: auto;
+    }
 
-  .error {
-    color: light-dark(#b00020, #ff8a9a);
+    .controls,
+    .sources {
+      overflow: visible;
+    }
+
+    .top:has(section, p) {
+      padding-bottom: 16px;
+    }
   }
 </style>
