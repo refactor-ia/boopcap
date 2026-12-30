@@ -43,7 +43,10 @@
     });
 
   const record = (type: "monitor" | "window", id: number) =>
-    run(() => invoke("start_recording", { source: { type, id }, audio }));
+    run(async () => {
+      await invoke("start_recording", { source: { type, id }, audio });
+      if (type === "window" && camera) message = "La cámara no sale al grabar una ventana.";
+    });
   const recordZone = () => run(() => invoke("record_zone", { audio }));
 
   const toggleCamera = () =>
@@ -151,8 +154,8 @@
   </label>
   {#if camera}
     <p>
-      Arrastrá la burbuja a donde quieras. Sale al grabar la pantalla o una zona que la incluya, pero
-      no al grabar una ventana.
+      Arrastrá la burbuja a donde quieras. Si al empezar está afuera de la pantalla o la zona que
+      grabás, se mueve sola adentro. No sale al grabar una ventana.
     </p>
   {/if}
 
