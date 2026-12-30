@@ -266,9 +266,7 @@ impl Writer {
                 return Ok(false);
             };
             let end = self.timeline.at(now()).max(start + 1);
-            self.write_until(end)?;
-            self.video.markAsFinished();
-            let complete = self.finish_audio(end - start)?;
+            let complete = self.finish_pending(start, end)?;
             self.writer.endSessionAtSourceTime(moment(end));
             let (done, finished) = mpsc::channel();
             self.writer
@@ -281,7 +279,7 @@ impl Writer {
             if self.writer.status() != AVAssetWriterStatus::Completed {
                 Err(writer_error(&self.writer))
             } else if !complete {
-                Err("el final quedó sin sonido".into())
+                Err("el final quedó incompleto".into())
             } else {
                 Ok(true)
             }
@@ -329,16 +327,26 @@ impl Writer {
         Ok(())
     }
 
-    /// Al terminar, el audio pendiente tiene que entrar. `false` si el codificador no dio abasto.
-    fn finish_audio(&mut self, until: i64) -> Result<bool, String> {
+    /// Al terminar, tiene que entrar lo pendiente. `false` si el codificador no dio abasto.
+    fn finish_pending(&mut self, start: i64, end: i64) -> Result<bool, String> {
         let limit = Instant::now() + TIMEOUT;
+        let mut video_done = false;
         loop {
-            self.write_audio(until)?;
-            if self
+            // Van alternados: el codificador puede frenar uno hasta que llegue el otro.
+            if !video_done {
+                self.write_until(end)?;
+                video_done = start + self.frames * FRAME_TIME >= end;
+                if video_done {
+                    // SAFETY: ya no entran cuadros.
+                    unsafe { self.video.markAsFinished() };
+                }
+            }
+            self.write_audio(end - start)?;
+            let audio_done = self
                 .sound
                 .as_ref()
-                .is_none_or(|s| s.mixer.position() >= until)
-            {
+                .is_none_or(|s| s.mixer.position() >= end - start);
+            if video_done && audio_done {
                 return Ok(true);
             }
             if Instant::now() > limit {
