@@ -52,6 +52,9 @@ type AnyError = Box<dyn Error + Send + Sync>;
 const SECOND: i64 = 10_000_000;
 const FRAME_TIME: i64 = SECOND / FRAME_RATE as i64;
 
+/// Cada cuánto queda a salvo lo grabado. Si la app se cierra de golpe, el video se abre hasta ahí.
+const FRAGMENT: i64 = 2 * SECOND;
+
 /// Margen para que lleguen todos los sonidos antes de mezclarlos.
 const AUDIO_DELAY: i64 = SECOND / 2;
 
@@ -346,9 +349,14 @@ impl Encoder {
         unsafe {
             start_media_foundation()?;
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1)?;
+            MFCreateAttributes(&mut attributes, 3)?;
             let attributes = attributes.expect("Media Foundation devolvió los atributos");
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attributes.SetGUID(
+                &MF_TRANSCODE_CONTAINERTYPE,
+                &MFTranscodeContainerType_FMPEG4,
+            )?;
+            attributes.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, FRAGMENT as u64)?;
             let writer = MFCreateSinkWriterFromURL(PCWSTR(path.as_ptr()), None, &attributes)?;
 
             let output = video_type(&MFVideoFormat_H264, width, height)?;
@@ -785,6 +793,39 @@ mod tests {
         let off = sound - i64::from(SAMPLE_RATE);
         assert!(off.abs() < i64::from(SAMPLE_RATE) / 20, "corrido: {off}");
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Una copia del archivo a medio escribir es lo que queda si la app se cierra de golpe.
+    #[test]
+    fn el_video_sin_cerrar_se_abre() {
+        let path = std::env::temp_dir().join(format!("boopcap-s-{}.mp4", std::process::id()));
+        let copy = path.with_extension("copia.mp4");
+        let mut encoder = Encoder::new(&path, 320, 240, true).unwrap();
+        let sound = [0.1; SAMPLE_RATE as usize * CHANNELS];
+        for i in 0..10 * i64::from(FRAME_RATE) {
+            encoder
+                .write(&[128; 320 * 240 * 4], 70_000_000 + i * FRAME_TIME)
+                .unwrap();
+            if i % i64::from(FRAME_RATE) == 0 {
+                encoder
+                    .write_audio(&sound, i / i64::from(FRAME_RATE) * i64::from(SAMPLE_RATE))
+                    .unwrap();
+            }
+        }
+        // La escritura al disco sigue por detrás.
+        std::thread::sleep(Duration::from_secs(2));
+        std::fs::copy(&path, &copy).unwrap();
+        let (column, last) = unsafe { read(&copy) }.unwrap();
+        assert_eq!(column.len(), 240);
+        assert!(last > 5 * SECOND, "se salvó hasta {last}");
+        encoder.finish().unwrap();
+        let (_, last) = unsafe { read(&path) }.unwrap();
+        assert!(
+            (last - 10 * SECOND).abs() < 2 * FRAME_TIME,
+            "cerrado: {last}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&copy).unwrap();
     }
 
     #[test]
