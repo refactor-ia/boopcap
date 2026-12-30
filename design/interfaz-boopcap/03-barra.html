@@ -1,0 +1,53 @@
+<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Barra flotante</title><style>
+:root{--dark-700:#2c2144;--dark-800:#17102a;--dark-900:#0b0714;--brand-500:#7127ff;--accent-spark:#ffb547;--video-accent:#a77dff;--video-signal-problem:#ff4d6d;--video-signal-ok:#3cdc96;--text:#fff;--text-2:rgba(255,255,255,.6);--border:rgba(255,255,255,.2);
+--font-primary:Inter,system-ui,sans-serif;--font-mono:"Fira Code",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+--glow-sm:0 0 0 1px rgba(113,39,255,.4),0 8px 24px -10px rgba(113,39,255,.6);--glow-press:0 0 0 1px rgba(113,39,255,.65),0 0 18px -2px rgba(113,39,255,.55);--glow-md:0 0 24px rgba(113,39,255,.45);--ease:cubic-bezier(.16,1,.3,1);color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:var(--dark-900);color:var(--text);font:400 14px/1.5 var(--font-primary)}
+h1,h2,p,ul,fieldset{margin:0;padding:0;border:0;min-width:0}h2,legend{font-size:18px;line-height:1.1;font-weight:500;letter-spacing:-.03em;padding:0}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.logo{font-size:18px;font-weight:500;letter-spacing:-.03em}.logo i{font:400 18px var(--font-mono);color:var(--accent-spark);animation:b 1s steps(1) infinite}@keyframes b{50%{opacity:0}}
+.mut{color:var(--text-2)}kbd,.clock{font-family:var(--font-mono);font-variant-numeric:tabular-nums}kbd{font-size:14px;color:var(--text-2)}
+button{font:500 16px/1.2 var(--font-primary);color:var(--text);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:12px 16px;border-radius:8px;border:1px solid var(--text-2);background:none;transition:240ms var(--ease)}
+button.pri{background:var(--brand-500);border-color:var(--brand-500)}button:active{transform:scale(.98);box-shadow:var(--glow-press)}
+@media(hover:hover){button:hover{background:var(--text);border-color:var(--text);color:var(--dark-900);transform:translateY(-2px);box-shadow:var(--glow-sm)}label:hover{color:var(--text);background-color:var(--dark-700)}}
+button:focus-visible,label:has(:focus-visible){outline:2px solid var(--text);outline-offset:3px}
+label{position:relative;cursor:pointer;transition:240ms var(--ease)}label input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg{display:flex;background:var(--dark-800);border-radius:8px;padding:4px}.seg label{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:8px;font-weight:500;color:var(--text-2)}.seg label:has(:checked){background:var(--dark-700);color:var(--text);box-shadow:inset 0 0 0 1px var(--video-accent)}
+.sw{display:flex;align-items:center;gap:12px;min-height:44px;padding:0 8px;border-radius:8px}.sw span{flex:1}.sw b{width:36px;height:20px;border-radius:9999px;border:1px solid var(--text-2);position:relative;transition:240ms var(--ease)}.sw b:after{content:"";position:absolute;width:12px;height:12px;border-radius:50%;background:var(--text-2);top:3px;left:3px;transition:240ms var(--ease)}.sw :checked~b{background:var(--brand-500);border-color:var(--video-accent)}.sw :checked~b:after{background:var(--text);left:19px}
+.row{display:flex;align-items:center;gap:12px;min-height:44px;padding:8px 12px;border-radius:8px}.row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.row small{font-size:14px;color:var(--text-2)}.row b{width:16px;height:16px;border-radius:50%;border:1px solid var(--text-2)}.row:has(:checked){background:var(--dark-700)}.row :checked~b{border:5px solid var(--video-accent)}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--video-signal-problem);animation:b 1s steps(1) infinite}.pau .dot{background:var(--accent-spark);animation:none;border-radius:2px}
+.ok{color:var(--video-signal-ok)}.win{background:var(--dark-900);border:1px solid var(--border);border-radius:16px;overflow:hidden;display:flex;flex-direction:column}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}button:hover,button:active{transform:none}}
+
+body{background:linear-gradient(135deg,#2c2144,#17102a 60%,#0b0714);overflow:hidden}.doc{position:absolute;left:10%;top:8%;width:64%;height:62%;background:var(--dark-800);border:1px solid var(--border);border-radius:16px;padding:48px;color:var(--text-2)}.doc h2{font-size:32px;color:var(--text);margin-bottom:16px}
+#a{position:absolute;bottom:40px;left:16px;right:16px;display:grid;justify-items:center;gap:12px}.bar,.pop{background:var(--dark-900);border:1px solid var(--border);border-radius:16px;box-shadow:var(--glow-md)}.bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:12px;padding:12px 16px}.bar .seg{background:var(--dark-800)}.sep{width:1px;height:32px;background:var(--border)}.pop{width:400px;max-width:100%;padding:12px}.pop h2{padding:8px 12px 12px}.pop .hint{padding:0 12px 8px}
+.src{display:flex;gap:4px}.src label,.tg label{display:grid;justify-items:center;align-content:center;gap:2px;min-width:72px;height:60px;border-radius:8px;color:var(--text-2);border:1px solid transparent}.src label:has(:checked),.tg label:has(:checked){color:var(--text);background:var(--dark-700);border-color:var(--video-accent)}.tg{display:flex;gap:4px}.tg label:not(:has(:checked)) svg{opacity:.6}.tg small{font-size:14px}.clock{font-size:24px}
+</style><body><div class="doc" aria-hidden="true"><h2>Informe de diciembre.</h2><p>La barra aparece encima de lo que estés haciendo.</p></div><main id="a"></main><script>
+const I={zona:'<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M9 12h6M12 9v6"/>',pantalla:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',ventana:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M6 6.5h.01"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',sys:'<path d="M4 9v6h4l5 4V5L8 9zM17 9a4 4 0 0 1 0 6"/>',cam:'<rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 11 6-3v8l-6-3"/>',capturar:'<path d="M4 8h4l2-3h4l2 3h4v11H4z"/><circle cx="12" cy="13" r="3"/>',grabar:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',pausa:'<path d="M9 6v12M15 6v12"/>',seguir:'<path d="m8 5 11 7-11 7z"/>',parar:'<rect x="6" y="6" width="12" height="12" rx="2"/>',listo:'<path d="m5 12 5 5 9-10"/>'};
+const ic=n=>`<svg viewBox="0 0 24 24" aria-hidden="true">${I[n]}</svg>`;
+const P=[['m1','Pantalla principal','2056 × 1329'],['m2','Monitor externo','3840 × 2160']],W=[['w1','Editor','notas.txt'],['w2','Navegador','Documentación'],['w3','Terminal','pnpm dev'],['w4','Planilla','Presupuesto 2027']];
+const N={zona:'Zona',pantalla:'Pantalla',ventana:'Ventana'},clk=t=>`${t/60|0}:${String(t%60).padStart(2,'0')}`;
+let U=0;
+function mount(el,init,view){const u='u'+U++,s={mode:'grabar',src:'pantalla',m:'m1',w:'w1',mic:true,sys:false,cam:false,st:'idle',t:0,...init};
+const h={u,
+ inp:(f,v,t='radio')=>`<input type="${t}" id="${u}${f}${v}" data-f="${f}" name="${u}${f}" value="${v}" ${(t=='radio'?s[f]==v:s[f])?'checked':''}>`,
+ seg:()=>`<fieldset class="seg" aria-label="Qué hacer">${['capturar','grabar'].map(m=>`<label>${h.inp('mode',m)}${ic(m)}${m=='grabar'?'Grabar':'Capturar'}</label>`).join('')}</fieldset>`,
+ sw:(f,n)=>`<label class="sw">${h.inp(f,'','checkbox')}${ic(f)}<span>${n}</span><b></b></label>`,
+ list:()=>s.src=='zona'?`<p class="mut hint">Marcás el área en la pantalla al empezar.${s.mode=='capturar'?' También con <kbd>⌘⇧2</kbd>':''}</p>`:`<div class="list" role="radiogroup" aria-label="${N[s.src]}">${(s.src=='pantalla'?P:W).map(([i,n,d])=>`<label class="row">${h.inp(s.src=='pantalla'?'m':'w',i)}<b></b><span>${n}</span><small>${d}</small></label>`).join('')}</div>`,
+ note:()=>s.mode=='grabar'&&s.cam&&s.src=='ventana'?'<p class="mut hint">La cámara no sale al grabar una ventana.</p>':'',
+ go:()=>`<button class="pri" id="${u}go" data-do="go">${ic(s.mode)}${s.mode=='grabar'?'Grabar':'Capturar'} ${N[s.src].toLowerCase()}</button>`,
+ name:()=>s.src=='zona'?'Zona elegida':(s.src=='pantalla'?P:W).find(x=>x[0]==s[s.src=='pantalla'?'m':'w'])[1],
+ btns:()=>`<button id="${u}p" data-do="pause">${ic(s.st=='pau'?'seguir':'pausa')}${s.st=='pau'?'Reanudar':'Pausar'}</button><button class="pri" id="${u}x" data-do="stop">${ic('parar')}Detener</button>`,
+ state:()=>`<span class="dot"></span> ${s.st=='pau'?'En pausa':'Grabando'}`,
+ saved:()=>s.mode=='grabar'?['Video guardado.','En Películas, carpeta Boopcap.']:['Captura guardada.','Copiada al portapapeles y en Imágenes, carpeta Boopcap.'],
+ again:()=>`<button id="${u}a" data-do="again">Volver a empezar</button>`};
+const draw=()=>{const f=document.activeElement?.id;el.innerHTML=view(s,h);if(f)document.getElementById(f)?.focus({preventScroll:true})};
+el.onchange=e=>{const i=e.target;s[i.dataset.f]=i.type=='checkbox'?i.checked:i.value;draw()};
+el.onclick=e=>{const d=e.target.closest('[data-do]')?.dataset.do;if(!d)return;
+ if(d=='go'){s.st=s.mode=='grabar'?'rec':'done';s.t=0}if(d=='pause')s.st=s.st=='rec'?'pau':'rec';if(d=='stop')s.st='done';if(d=='again')s.st='idle';draw();if(!el.contains(document.activeElement))el.querySelector('[data-do]')?.focus()};
+setInterval(()=>{if(s.st=='rec'){s.t++;const c=el.querySelector('.clock');if(c)c.textContent=clk(s.t)}},1000);draw()}
+
+const tg=(h,s,f,n)=>`<label>${h.inp(f,'','checkbox')}${ic(f)}<small>${n} ${s[f]?'sí':'no'}</small></label>`;
+const v=(s,h)=>s.st=='idle'?`<div class="pop"><h2>${s.src=='zona'?'Zona a elección.':s.src=='pantalla'?'Elegí la pantalla.':'Elegí la ventana.'}</h2>${h.list()}${h.note()}</div><div class="bar">${h.seg()}<span class="sep"></span><fieldset class="src" aria-label="Origen">${Object.keys(N).map(k=>`<label>${h.inp('src',k)}${ic(k)}${N[k]}</label>`).join('')}</fieldset>${s.mode=='grabar'?`<span class="sep"></span><div class="tg">${tg(h,s,'mic','Micro')}${tg(h,s,'sys','Sistema')}${tg(h,s,'cam','Cámara')}</div>`:''}<span class="sep"></span>${h.go()}</div>`:
+s.st=='done'?`<div class="bar" role="status"><span class="ok">${ic('listo')}</span><span>${h.saved()[0]} <span class="mut">${h.saved()[1]}</span></span>${h.again()}</div>`:`<div class="bar ${s.st}"><span>${h.state()}</span><span class="clock">${clk(s.t)}</span><span class="sep"></span>${h.btns()}</div>`;
+mount(a,location.hash=='#rec'?{st:'rec',t:83}:{},v);</script></body></html>

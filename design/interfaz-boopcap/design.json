@@ -1,0 +1,27 @@
+{
+  "title": "Interfaz de Boopcap",
+  "brief": "Rediseño de la app de captura y grabación con el sistema de RefactorIA",
+  "artboards": [
+    {
+      "file": "01-panel.html",
+      "title": "Panel compacto",
+      "tradeoff": "Todo en una ventana chica y en orden; elegís por nombre, sin ver la pantalla o ventana",
+      "width": 1280,
+      "height": 780
+    },
+    {
+      "file": "02-miniaturas.html",
+      "title": "Ventana con miniaturas",
+      "tradeoff": "Ves qué vas a grabar; ocupa más lugar y hay que generar las miniaturas",
+      "width": 1080,
+      "height": 740
+    },
+    {
+      "file": "03-barra.html",
+      "title": "Barra flotante",
+      "tradeoff": "La que menos estorba; cambia más cómo funciona la app y deja menos lugar para lo que venga",
+      "width": 1280,
+      "height": 800
+    }
+  ]
+}
