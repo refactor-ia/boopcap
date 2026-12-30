@@ -11,6 +11,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - S5 — Pausar y reanudar sin que la pausa quede en el video. Si la app se cierra de golpe, queda un archivo que se puede abrir.
 - S6 — Sin un permiso necesario, la app lo avisa y no graba algo distinto de lo pedido.
 - S7 — En Windows el código compila y pasa los tests en CI. La prueba en una PC real queda afuera.
+- S8 — Al empezar a grabar una pantalla o una zona, si la burbuja está afuera, se mueve sola a la esquina de abajo a la izquierda de lo que se graba. Si ya está adentro, no se toca. Al grabar una ventana, donde la cámara no sale, se avisa.
 
 ## Tasks
 
@@ -19,6 +20,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T3 — S3, S6: micrófono y audio del sistema
 - [x] T4 — S4, S6: cámara en una burbuja
 - [x] T5 — S5: pausa y recuperación
+- [ ] T6 — S8: la burbuja va a lo que se graba
 
 ## Loop
 
@@ -87,3 +89,5 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
   - Mientras graba: minimizar la ventana, cambiar la resolución, quitar el permiso de pantalla y suspender la Mac.
   - Un codificador atrasado de verdad (solo se lo simuló) y salir en el instante en que se prende la cámara.
 - L44 — La pausa tiene pruebas automáticas de la cuenta de tiempos y, en Windows, del video. Faltan del botón de pausa, del contador y del final del sonido en Mac.
+- L45 — Juan probó la app con micrófono y cámara reales: "grabo bien, la camara la levantó bien pero no aparece en la grabación. Te pregunto proque capaz es el funcionamiento esperado ... tengo que mover el marco de la camara dentro de la pantalla que estoy grabando?". Por las medidas, grabó la pantalla integrada; la burbuja estaba en otra. Propuesta aceptada ("hace ese cambio si"): S8 y T6.
+- L46 — T6 probada en Mac con la app firmada, una señal en lugar de la cámara y dos pantallas virtuales: la burbuja pasó de otra pantalla a la que se grababa, en escala 1 y 2, y sale desde el primer cuadro. También fue a una zona elegida con un arrastre simulado, y no se movió al grabar después la pantalla que ya la contenía. Al grabar una ventana no sale y aparece el aviso. Si no se la puede mover, no se empieza a grabar y se muestra el error. En Windows solo compila.

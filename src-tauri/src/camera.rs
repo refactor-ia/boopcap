@@ -1,12 +1,17 @@
 //! La cámara en una burbuja. Es una ventana más de la pantalla: las grabaciones de pantalla y de
 //! zona la toman porque está ahí.
 
+use std::error::Error;
+
+#[cfg(target_os = "macos")]
+use tauri::LogicalPosition;
 use tauri::{
-    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
     webview::{PermissionKind, PermissionResponse},
 };
 
-use crate::background::MAIN;
+use crate::{background::MAIN, zone::Rect};
 
 pub const TITLE: &str = "Cámara de Boopcap";
 const LABEL: &str = "camera";
@@ -84,6 +89,116 @@ fn corner(app: &AppHandle) -> Option<(f64, f64)> {
     ))
 }
 
+/// En puntos en Mac y en píxeles en Windows, como las posiciones que da cada sistema.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Area {
+    fn contains(&self, other: &Area) -> bool {
+        other.x >= self.x
+            && other.y >= self.y
+            && other.x + other.width <= self.x + self.width
+            && other.y + other.height <= self.y + self.height
+    }
+}
+
+/// Si la burbuja está abierta y no entra entera en lo que se va a grabar, la lleva ahí.
+/// `zone` está en píxeles de esa pantalla.
+pub fn bring_into(app: &AppHandle, monitor: u32, zone: Option<Rect>) -> Result<(), String> {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    move_into(app, &window, monitor, zone)
+        .map_err(|e| format!("No se pudo llevar la cámara a lo que se graba: {e}"))
+}
+
+fn move_into(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    monitor: u32,
+    zone: Option<Rect>,
+) -> Result<(), Box<dyn Error>> {
+    let origin = xcap::Monitor::all()?
+        .into_iter()
+        .find(|m| m.id().is_ok_and(|id| id == monitor))
+        .map(|m| Ok::<_, xcap::XCapError>((f64::from(m.x()?), f64::from(m.y()?))))
+        .ok_or("no se encontró la pantalla")??;
+    let monitor = app
+        .available_monitors()?
+        .into_iter()
+        .find(|m| {
+            let screen = area(*m.position(), *m.size(), m.scale_factor());
+            (screen.x, screen.y) == origin
+        })
+        .ok_or("no se encontró la pantalla")?;
+    let scale = monitor.scale_factor();
+    let screen = area(*monitor.position(), *monitor.size(), scale);
+    // En la pantalla completa, lejos del Dock o de la barra de tareas, que la taparían.
+    let work = monitor.work_area();
+    let (recorded, free) = match zone {
+        None => (screen, area(work.position, work.size, scale)),
+        Some(rect) => {
+            let zone = area(
+                PhysicalPosition::new(rect.x as i32, rect.y as i32),
+                PhysicalSize::new(rect.width, rect.height),
+                scale,
+            );
+            let zone = Area {
+                x: screen.x + zone.x,
+                y: screen.y + zone.y,
+                ..zone
+            };
+            (zone, zone)
+        }
+    };
+    let bubble = area(
+        window.outer_position()?,
+        window.outer_size()?,
+        window.scale_factor()?,
+    );
+    if recorded.contains(&bubble) {
+        return Ok(());
+    }
+    // En Windows la burbuja cambia de tamaño al pasar a una pantalla con otra escala.
+    let unit = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        scale
+    };
+    let (x, y) = bottom_left(&free, SIZE * unit, MARGIN * unit);
+    #[cfg(target_os = "macos")]
+    window.set_position(LogicalPosition::new(x, y))?;
+    #[cfg(not(target_os = "macos"))]
+    window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
+    Ok(())
+}
+
+fn area(position: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> Area {
+    let unit = if cfg!(target_os = "macos") {
+        scale
+    } else {
+        1.0
+    };
+    Area {
+        x: f64::from(position.x) / unit,
+        y: f64::from(position.y) / unit,
+        width: f64::from(size.width) / unit,
+        height: f64::from(size.height) / unit,
+    }
+}
+
+/// Abajo a la izquierda. Si no hay lugar para el margen, lo achica hasta centrarla.
+fn bottom_left(area: &Area, size: f64, margin: f64) -> (f64, f64) {
+    let x = margin.min((area.width - size) / 2.0);
+    let y = margin.min((area.height - size) / 2.0);
+    (area.x + x, area.y + area.height - size - y)
+}
+
 /// Elegir una zona oculta la app: la cámara tiene que seguir ahí. También acompaña a los otros
 /// escritorios.
 #[cfg(target_os = "macos")]
@@ -99,4 +214,35 @@ fn stay_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
                 | NSWindowCollectionBehavior::FullScreenAuxiliary,
         );
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area(x: f64, y: f64, width: f64, height: f64) -> Area {
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn solo_esta_adentro_si_entra_entera() {
+        let screen = area(-100.0, 0.0, 1000.0, 800.0);
+        assert!(screen.contains(&area(-100.0, 580.0, 220.0, 220.0)));
+        assert!(!screen.contains(&area(-101.0, 580.0, 220.0, 220.0)));
+        assert!(!screen.contains(&area(-100.0, 581.0, 220.0, 220.0)));
+        assert!(!screen.contains(&area(2155.0, -448.0, 220.0, 220.0)));
+    }
+
+    #[test]
+    fn va_abajo_a_la_izquierda_y_se_centra_si_no_hay_lugar() {
+        let place = |a| bottom_left(&a, 220.0, 40.0);
+        assert_eq!(place(area(-100.0, 50.0, 1000.0, 800.0)), (-60.0, 590.0));
+        assert_eq!(place(area(0.0, 0.0, 240.0, 800.0)), (10.0, 540.0));
+        assert_eq!(place(area(0.0, 0.0, 100.0, 100.0)), (-60.0, -60.0));
+    }
 }

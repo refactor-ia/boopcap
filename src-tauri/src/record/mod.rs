@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     background::{self, MAIN},
+    camera,
     capture::ensure_permission,
     zone::{self, Rect},
 };
@@ -164,6 +165,12 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     if audio.microphone {
         platform::ensure_microphone()?;
     }
+    // Mover una ventana espera al hilo principal, que al salir espera el turno: también va antes.
+    match source {
+        Source::Monitor { id } => camera::bring_into(app, id, None),
+        Source::Zone { monitor, rect } => camera::bring_into(app, monitor, Some(rect)),
+        Source::Window { .. } => Ok(()),
+    }?;
     let turn = recorder.turn.lock().unwrap();
     if recorder.is_recording() {
         return Err(BUSY.into());
