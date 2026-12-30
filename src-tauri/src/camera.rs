@@ -199,10 +199,10 @@ fn bottom_left(area: &Area, size: f64, margin: f64) -> (f64, f64) {
     (area.x + x, area.y + area.height - size - y)
 }
 
-/// Elegir una zona oculta la app: la cámara tiene que seguir ahí. También acompaña a los otros
+/// Elegir una zona oculta la app: la cámara y la barra tienen que seguir ahí. También acompaña a los otros
 /// escritorios.
 #[cfg(target_os = "macos")]
-fn stay_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub fn stay_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior};
     window.with_webview(|webview| {
         // SAFETY: Tauri ejecuta esto en el hilo principal y con la ventana viva.

@@ -1,4 +1,5 @@
 mod background;
+mod bar;
 mod camera;
 mod capture;
 mod record;
@@ -12,6 +13,7 @@ pub fn run() {
         .manage(capture::Captures::default())
         .manage(zone::Zone::default())
         .manage(record::Recorder::default())
+        .manage(bar::Bar::default())
         .setup(background::setup)
         .on_window_event(|window, event| {
             // Cerrar la ventana principal no cierra la app: sigue en la barra.
@@ -44,7 +46,7 @@ pub fn run() {
         .run(|app, event| {
             // Salir a mitad de una grabación la termina y la guarda.
             if let tauri::RunEvent::Exit = event {
-                record::finish(app, None);
+                record::finish_on_exit(app);
             }
             // Clic en el ícono del Dock. No alcanza con mirar si hay ventanas: la cámara puede ser la
             // única.
