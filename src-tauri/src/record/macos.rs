@@ -44,6 +44,9 @@ const FRAGMENT: i64 = 2;
 /// Un cuadro, en la unidad de `ticks`.
 const FRAME_TIME: i64 = SAMPLE_RATE as i64 / FRAME_RATE as i64;
 
+/// Lo que puede tardar en llegar un cuadro, en la unidad de `ticks`.
+const LATE: i64 = SAMPLE_RATE as i64 / 10;
+
 /// Lo que puede tardar en figurar una ventana recién abierta.
 const CAMERA_WAIT: Duration = Duration::from_secs(2);
 
@@ -72,10 +75,10 @@ struct Writer {
     timeline: Timeline,
     /// Momento del primer cuadro, en el tiempo del video.
     start: Option<i64>,
-    /// Último cuadro escrito. El sistema no manda cuadros nuevos si la pantalla no cambia.
-    last: Option<(CFRetained<CMSampleBuffer>, i64)>,
-    /// Último cuadro que llegó durante la pausa: es lo que se ve al reanudar.
-    waiting: Option<CFRetained<CMSampleBuffer>>,
+    /// Cuadros escritos.
+    frames: i64,
+    /// Última imagen que llegó. El sistema no manda otra si la pantalla no cambia.
+    image: Option<CFRetained<CMSampleBuffer>>,
     /// Ya no recibe nada: se detuvo o falló.
     finished: bool,
 }
@@ -169,8 +172,8 @@ impl Writer {
                 sound,
                 timeline: Timeline::new(i64::from(SAMPLE_RATE)),
                 start: None,
-                last: None,
-                waiting: None,
+                frames: 0,
+                image: None,
                 finished: false,
             })
         }
@@ -184,55 +187,69 @@ impl Writer {
             if self.finished || !sample.is_valid() || sample.image_buffer().is_none() {
                 return Ok(());
             }
-            let kept = CFRetained::retain(NonNull::from(sample));
-            if self.timeline.is_paused() {
-                self.waiting = Some(kept);
-                return Ok(());
+            let time = self.timeline.at(ticks(sample.presentation_time_stamp()));
+            self.write_until(time)?;
+            self.image = Some(CFRetained::retain(NonNull::from(sample)));
+            if self.start.is_none() && !self.timeline.is_paused() {
+                self.write_until(time + 1)?;
             }
-            self.waiting = None;
-            self.write_frame(kept, ticks(sample.presentation_time_stamp()))
-        }
-    }
-
-    /// `time` es el momento en que se vio.
-    fn write_frame(&mut self, sample: CFRetained<CMSampleBuffer>, time: i64) -> Result<(), String> {
-        // SAFETY: `Mutex` evita que dos hilos escriban.
-        unsafe {
-            // Si el codificador no da abasto se saltea el cuadro: el anterior dura más.
-            if !self.video.isReadyForMoreMediaData() {
-                if self.writer.status() == AVAssetWriterStatus::Failed {
-                    self.finished = true;
-                    return Err(writer_error(&self.writer));
-                }
-                return Ok(());
-            }
-            // Al reanudar puede llegar un cuadro apenas anterior al que ya se escribió.
-            let after = self.last.as_ref().map_or(i64::MIN, |(_, last)| last + 1);
-            let time = self.timeline.at(time).max(after);
-            if self.start.is_none() {
-                self.writer.startSessionAtSourceTime(moment(time));
-                self.start = Some(time);
-            }
-            if !self.append(&sample, time) {
-                self.finished = true;
-                return Err(writer_error(&self.writer));
-            }
-            self.last = Some((sample, time));
             Ok(())
         }
     }
 
-    fn pause(&mut self) {
-        self.timeline.pause(now());
+    /// Escribe la última imagen en todos los cuadros que faltan antes de `end`. El ritmo tiene que
+    /// ser parejo: si no, AVAssetWriter corta la grabación al guardar por fragmentos (-16341).
+    fn write_until(&mut self, end: i64) -> Result<(), String> {
+        let Some(image) = self.image.clone() else {
+            return Ok(());
+        };
+        // SAFETY: `Mutex` evita que dos hilos escriban.
+        unsafe {
+            let start = *self.start.get_or_insert_with(|| {
+                self.writer.startSessionAtSourceTime(moment(end - 1));
+                end - 1
+            });
+            while start + self.frames * FRAME_TIME < end {
+                // Si el codificador no da abasto, se completan después.
+                let ready = self.video.isReadyForMoreMediaData();
+                if !ready && self.writer.status() != AVAssetWriterStatus::Failed {
+                    return Ok(());
+                }
+                if !ready || !self.append(&image, start + self.frames * FRAME_TIME) {
+                    self.finished = true;
+                    return Err(writer_error(&self.writer));
+                }
+                self.frames += 1;
+            }
+            Ok(())
+        }
+    }
+
+    /// Mantiene el ritmo con la pantalla quieta.
+    fn keep_pace(&mut self) -> Result<(), String> {
+        if self.start.is_none() {
+            return Ok(());
+        }
+        self.write_until(self.timeline.at(now() - LATE))
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        let now = now();
+        if !self.finished && self.start.is_some() {
+            self.write_until(self.timeline.at(now))?;
+        }
+        self.timeline.pause(now);
+        Ok(())
     }
 
     fn resume(&mut self) -> Result<(), String> {
         let now = now();
         self.timeline.resume(now);
-        match self.waiting.take() {
-            Some(sample) if !self.finished => self.write_frame(sample, now),
-            _ => Ok(()),
+        if self.finished {
+            return Ok(());
         }
+        // Empieza acá si la primera imagen llegó durante la pausa.
+        self.write_until(self.timeline.at(now) + 1)
     }
 
     /// `false` si no llegó ningún cuadro.
@@ -244,24 +261,14 @@ impl Writer {
             if self.writer.status() != AVAssetWriterStatus::Writing {
                 return Err(writer_error(&self.writer));
             }
-            let Some((sample, last)) = self.last.take() else {
+            let Some(start) = self.start else {
                 self.writer.cancelWriting();
                 return Ok(false);
             };
-            let end = self.timeline.at(now()).max(last + 1);
-            // Se repite el último cuadro para que el video dure hasta que se detuvo.
-            let repeat = end - FRAME_TIME;
-            if repeat > last && self.video.isReadyForMoreMediaData() {
-                self.append(&sample, repeat);
-            }
+            let end = self.timeline.at(now()).max(start + 1);
+            self.write_until(end)?;
             self.video.markAsFinished();
-            let complete = match self.start {
-                Some(start) => self.finish_audio(end - start)?,
-                None => true,
-            };
-            if let Some(sound) = &self.sound {
-                sound.input.markAsFinished();
-            }
+            let complete = self.finish_audio(end - start)?;
             self.writer.endSessionAtSourceTime(moment(end));
             let (done, finished) = mpsc::channel();
             self.writer
@@ -410,6 +417,7 @@ pub fn start(
         } else {
             None
         };
+        keep_pace(&writer, &on_interrupted);
         let output = Output::alloc().set_ivars(Ivars {
             writer,
             on_interrupted,
@@ -449,6 +457,27 @@ pub fn start(
             microphone,
         })
     }
+}
+
+/// Termina solo cuando se cierra el video.
+fn keep_pace(writer: &Arc<Mutex<Writer>>, on_interrupted: &Arc<OnInterrupted>) {
+    let writer = Arc::downgrade(writer);
+    let on_interrupted = on_interrupted.clone();
+    std::thread::spawn(move || {
+        while let Some(writer) = writer.upgrade() {
+            let mut writer = writer.lock().unwrap();
+            if writer.finished {
+                return;
+            }
+            let kept = writer.keep_pace();
+            drop(writer);
+            if let Err(reason) = kept {
+                on_interrupted(reason);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
 }
 
 unsafe fn display_filter(
@@ -535,8 +564,8 @@ impl Session {
         })
     }
 
-    pub fn pause(&self) {
-        self.output.ivars().writer.lock().unwrap().pause();
+    pub fn pause(&self) -> Result<(), String> {
+        self.output.ivars().writer.lock().unwrap().pause()
     }
 
     pub fn resume(&self) -> Result<(), String> {
@@ -660,6 +689,8 @@ fn video_settings(width: u32, height: u32) -> Retained<NSDictionary<NSString, An
                 AVVideoAverageBitRateKey.unwrap(),
                 number(bitrate(width, height)),
             ),
+            // Un fragmento solo puede empezar en un cuadro completo.
+            (AVVideoMaxKeyFrameIntervalDurationKey.unwrap(), number(1)),
             (
                 AVVideoExpectedSourceFrameRateKey.unwrap(),
                 number(FRAME_RATE),

@@ -570,8 +570,9 @@ fn check(area: Area, width: u32, height: u32) -> Result<(), String> {
 }
 
 impl Session {
-    pub fn pause(&self) {
+    pub fn pause(&self) -> Result<(), String> {
         self.recording.lock().unwrap().timeline.pause(now());
+        Ok(())
     }
 
     pub fn resume(&self) -> Result<(), String> {

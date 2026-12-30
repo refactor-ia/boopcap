@@ -227,10 +227,9 @@ impl Recorder {
             return Ok(());
         };
         if active.running.is_some() {
-            active.session.pause();
             active.recorded = active.elapsed();
             active.running = None;
-            Ok(())
+            active.session.pause()
         } else {
             active.running = Some(Instant::now());
             active.session.resume()
@@ -422,7 +421,7 @@ mod tests {
         if let Ok(pause) = std::env::var("BOOPCAP_PAUSE") {
             let (from, length) = pause.split_once(',').unwrap();
             thread::sleep(Duration::from_secs(from.parse().unwrap()));
-            session.pause();
+            session.pause().unwrap();
             thread::sleep(Duration::from_secs(length.parse().unwrap()));
             session.resume().unwrap();
         }
