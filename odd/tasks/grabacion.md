@@ -12,7 +12,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - S6 — Sin un permiso necesario, la app lo avisa y no graba algo distinto de lo pedido.
 - S7 — En Windows el código compila y pasa los tests en CI. La prueba en una PC real queda afuera.
 - S8 — Al empezar a grabar una pantalla o una zona, si la burbuja está afuera, se mueve sola a la esquina de abajo a la izquierda de lo que se graba. Si ya está adentro, no se toca. Al grabar una ventana, donde la cámara no sale, se avisa.
-- S9 — El micrófono se graba con un volumen parejo, cerca del habitual en los videos para compartir, sin saturar y sin subir el ruido de fondo en los silencios.
+- S9 — El micrófono se graba con el volumen que entrega el sistema, sin procesarlo. El nivel lo configura cada usuario.
 
 ## Tasks
 
@@ -22,7 +22,7 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 - [x] T4 — S4, S6: cámara en una burbuja
 - [x] T5 — S5: pausa y recuperación
 - [x] T6 — S8: la burbuja va a lo que se graba
-- [x] T7 — S9: nivelar la voz
+- [x] T7 — S9: nivelar la voz. Hecha y retirada (L51)
 
 ## Loop
 
@@ -97,3 +97,4 @@ Antes de abrir una pregunta o una investigación se busca en "Temas cerrados". S
 - L48 — Juan confirmó S3, S4, S6 y S8 con micrófono y cámara reales: la burbuja fue sola a la pantalla grabada, se lo ve y se lo entiende, y la voz va a la par de la boca. El video dura 28,6 s y se lee entero.
 - L49 — La voz de esa toma quedó en -31 LUFS. Propuesta aceptada ("si hacelo"): S9 y T7. Se nivela mientras se graba, solo el micrófono y sin opción para apagarlo. El ruido de fondo se estima con lo más bajo de los últimos 15 s, y solo se sube lo que lo supera por 9 dB; por eso un sonido sin pausas no se nivela.
 - L50 — Revisión de T7, sin BLOCKING. El limitador quedó medido con la voz real: baja más de 3 dB el 0,21 % del tiempo y 6,4 dB como máximo. Con tipeo simulado, la voz que sigue no queda más baja, pero las teclas suben unos 15 dB, como la voz; sin nadie hablando, hasta 20 dB. Límite aceptado: distinguir teclas de voz pide otro tipo de detección. También quedan: las pausas y los huecos no pasan por el nivelador, que al reanudar sigue hasta 0,4 s con el volumen anterior, y reserva memoria en cada tramo de audio.
+- L51 — Juan comparó una toma suya con y sin nivelar (-29,3 y -15,7 LUFS) y descartó la nivelación: "quedo enlatado. yo no haría nada de toqueteo del audio. Que el usuario configure su mic y listo". Se retira el código de T7 y cambia S9. De la toma sin nivelar había dicho "para mi se escucha muy bien". Tema cerrado: no procesar la voz.
