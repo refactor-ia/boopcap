@@ -135,7 +135,7 @@ struct Sound {
 }
 
 impl Writer {
-    fn new(path: &Path, width: u32, height: u32, tracks: usize) -> Result<Self, String> {
+    fn new(path: &Path, width: u32, height: u32, mixer: Option<Mixer>) -> Result<Self, String> {
         // AVAssetWriter exige que el archivo no exista. El nombre ya quedó reservado.
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
         let url = NSURL::from_file_path(path).ok_or("la ruta del video no es válida")?;
@@ -150,17 +150,14 @@ impl Writer {
             );
             video.setExpectsMediaDataInRealTime(true);
             writer.addInput(&video);
-            let sound = (tracks > 0).then(|| {
+            let sound = mixer.map(|mixer| {
                 let input = AVAssetWriterInput::assetWriterInputWithMediaType_outputSettings(
                     AVMediaTypeAudio.unwrap(),
                     Some(&audio::aac_settings()),
                 );
                 input.setExpectsMediaDataInRealTime(true);
                 writer.addInput(&input);
-                Sound {
-                    input,
-                    mixer: Mixer::new(tracks),
-                }
+                Sound { input, mixer }
             });
             writer.setMovieFragmentInterval(CMTime::new(FRAGMENT, 1));
             if !writer.startWriting() {
@@ -418,7 +415,7 @@ pub fn start(
         config.setChannelCount(CHANNELS as isize);
         config.setExcludesCurrentProcessAudio(true);
 
-        let writer = Writer::new(path, width, height, sounds.tracks())
+        let writer = Writer::new(path, width, height, sounds.mixer())
             .map_err(|e| format!("No se pudo crear el video: {e}"))?;
         let writer = Arc::new(Mutex::new(writer));
         let on_interrupted = Arc::new(on_interrupted);
