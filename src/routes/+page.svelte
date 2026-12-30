@@ -38,11 +38,13 @@
   const source = $derived([...monitors, ...windows].find(({ key }) => key === picked));
   const target = $derived(picked === ZONE ? "zona" : source && names[source.type]);
 
-  /** Un botón que se deshabilita o desaparece pierde el foco, y con él el lugar de quien usa el teclado. */
+  /** Solo recupera el foco cuando el elemento que lo tenía se deshabilitó o desapareció. */
   async function keepFocus(element: HTMLElement | null | undefined) {
     await tick();
     const active = document.activeElement;
-    if (!active || active === document.body || active.matches(":disabled")) element?.focus();
+    if (active && active !== document.body && !active.matches(":disabled")) return;
+    if (!document.hasFocus()) return;
+    element?.focus();
   }
 
   $effect(() => {
@@ -87,11 +89,12 @@
         windows = sources.windows.map(typed("window"));
         picked ??= monitors[0]?.key;
         listed = true;
+        lastRefresh = Date.now();
         await refreshThumbnails([...monitors, ...windows]);
       }
     } catch (e) {
       listed = false;
-      error = String(e);
+      if (!error) error = String(e);
     } finally {
       refreshing = false;
     }
@@ -129,8 +132,12 @@
    * Renovación sin que nadie la pida. Si la última lista falló no insiste: sin permiso, el pedido
    * del sistema le saca el foco a la ventana y volvería a aparecer cada vez que lo recupera.
    */
+  let lastRefresh = 0;
   function autoRefresh() {
-    if (listed && !busy && !recording) refresh();
+    if (!listed || busy || recording) return;
+    if (Date.now() - lastRefresh < 2000) return;
+    lastRefresh = Date.now();
+    refresh();
   }
 
   function refreshByHand() {
@@ -157,7 +164,6 @@
       });
       await updateRecorded();
     }
-    autoRefresh();
   }
 
   const toggleCamera = () =>
