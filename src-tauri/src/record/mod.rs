@@ -27,9 +27,6 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 mod timeline;
-mod voice;
-
-use mixer::Mixer;
 
 pub const FRAME_RATE: u32 = 30;
 
@@ -78,16 +75,6 @@ pub struct Audio {
 impl Audio {
     fn tracks(self) -> usize {
         usize::from(self.microphone) + usize::from(self.system)
-    }
-
-    /// `None` si no se graba ningún sonido.
-    fn mixer(self) -> Option<Mixer> {
-        let mixer = (self.tracks() > 0).then(|| Mixer::new(self.tracks()))?;
-        Some(if self.microphone {
-            mixer.level_voice(0)
-        } else {
-            mixer
-        })
     }
 
     /// El micrófono va primero. El sistema ocupa la pista que queda.
@@ -448,27 +435,6 @@ mod tests {
         thread::sleep(Duration::from_secs(var("BOOPCAP_SECONDS").parse().unwrap()));
         assert!(session.stop().unwrap());
         assert!(fs::metadata(&path).unwrap().len() > 1000);
-    }
-
-    #[test]
-    fn solo_nivela_el_microfono() {
-        // Un tono con pausas, como la voz.
-        let sound: Vec<f32> = (0..48_000 * 2 * 4)
-            .map(|i| if i / 9600 % 4 < 3 { 0.03 } else { 0.0003 })
-            .collect();
-        let last = |microphone, system| {
-            let mut mixer = Audio { microphone, system }.mixer().unwrap();
-            let mut heard = 0.0;
-            for (second, piece) in sound.chunks(48_000 * 2).enumerate() {
-                mixer.push(0, second as i64 * 48_000, piece);
-                heard = mixer.take((second as i64 + 1) * 48_000)[0];
-            }
-            heard
-        };
-        assert!(last(true, false) > 0.06);
-        assert!(last(true, true) > 0.06);
-        assert_eq!(last(false, true), 0.03);
-        assert!(Audio::default().mixer().is_none());
     }
 
     #[test]

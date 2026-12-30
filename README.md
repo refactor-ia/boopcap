@@ -2,12 +2,12 @@
 
 Capturá, grabá y compartí tu pantalla. Una alternativa open source a Loom y Kommodo.
 
-> **Estado:** recién arranca. Todavía no hay nada para instalar.
+> **Estado:** en desarrollo. La captura y la grabación andan en Mac; en Windows compilan y pasan los tests, pero nadie las probó en una PC real. Todavía no hay instalador.
 
 ## Qué va a hacer
 
-- [ ] Captura de pantalla (imagen)
-- [ ] Grabación de pantalla, con cámara y micrófono
+- [x] Captura de pantalla (imagen)
+- [x] Grabación de pantalla, con cámara y micrófono
 - [ ] Transcripción
 - [ ] Guías paso a paso con capturas, generadas desde la grabación
 - [ ] Links para compartir

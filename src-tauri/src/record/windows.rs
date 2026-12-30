@@ -181,12 +181,12 @@ impl Capture {
 }
 
 impl Recording {
-    fn new(encoder: Encoder, mixer: Option<Mixer>) -> Self {
+    fn new(encoder: Encoder, tracks: usize) -> Self {
         Self {
             encoder: Some(encoder),
             last: None,
             waiting: None,
-            mixer,
+            mixer: (tracks > 0).then(|| Mixer::new(tracks)),
             timeline: Timeline::new(SECOND),
         }
     }
@@ -528,7 +528,7 @@ where
     };
     let tracks = sounds.tracks();
     let encoder = Encoder::new(path, video_width, video_height, tracks > 0).map_err(failed)?;
-    let recording = Arc::new(Mutex::new(Recording::new(encoder, sounds.mixer())));
+    let recording = Arc::new(Mutex::new(Recording::new(encoder, tracks)));
     let on_interrupted = Arc::new(on_interrupted);
     let sounds = if tracks > 0 {
         Some(audio::Sounds::start(
@@ -710,10 +710,7 @@ mod tests {
     fn el_sonido_cae_en_su_momento() {
         let path = std::env::temp_dir().join(format!("boopcap-a-{}.mp4", std::process::id()));
         let start = 70_000_000;
-        let mut recording = Recording::new(
-            Encoder::new(&path, 320, 240, true).unwrap(),
-            Some(Mixer::new(1)),
-        );
+        let mut recording = Recording::new(Encoder::new(&path, 320, 240, true).unwrap(), 1);
         // Tres segundos de video, con el sonido siempre medio segundo atrás. Suena desde el segundo 2.
         for frame in 0..90 {
             let time = start + frame * FRAME_TIME;
@@ -767,10 +764,7 @@ mod tests {
     fn la_pausa_no_queda_en_el_video() {
         let path = std::env::temp_dir().join(format!("boopcap-p-{}.mp4", std::process::id()));
         let start = 70_000_000;
-        let mut recording = Recording::new(
-            Encoder::new(&path, 320, 240, true).unwrap(),
-            Some(Mixer::new(1)),
-        );
+        let mut recording = Recording::new(Encoder::new(&path, 320, 240, true).unwrap(), 1);
         let frame = |light: u8| vec![light; 320 * 240 * 4];
         for i in 0..30 {
             recording
