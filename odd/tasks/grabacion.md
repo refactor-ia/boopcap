@@ -15,8 +15,8 @@ Issue: refactor-ia/boopcap#12. Roadmap: #2.
 ## Tasks
 
 - [x] T1 — S1, S6, S7: pantalla completa a MP4
-- [ ] T2 — S2: ventana y zona
-- [ ] T3 — S3, S6: micrófono y audio del sistema
+- [x] T2 — S2: ventana y zona
+- [x] T3 — S3, S6: micrófono y audio del sistema
 - [x] T4 — S4, S6: cámara en una burbuja
 - [ ] T5 — S5: pausa y recuperación
 
