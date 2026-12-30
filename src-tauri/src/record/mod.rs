@@ -6,10 +6,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Mutex,
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
@@ -25,6 +25,7 @@ mod platform;
 #[cfg(target_os = "windows")]
 #[path = "windows.rs"]
 mod platform;
+mod timeline;
 
 pub const FRAME_RATE: u32 = 30;
 
@@ -96,7 +97,31 @@ pub struct Recorder {
 struct Active {
     session: platform::Session,
     path: PathBuf,
-    started: Instant,
+    /// Lo grabado hasta la última pausa.
+    recorded: Duration,
+    /// Desde cuándo graba sin parar, o `None` si está en pausa.
+    running: Option<Instant>,
+}
+
+impl Active {
+    fn elapsed(&self) -> Duration {
+        self.recorded + self.running.map_or(Duration::ZERO, |since| since.elapsed())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Idle,
+    Recording,
+    Paused,
+}
+
+#[derive(Serialize)]
+pub struct Progress {
+    pub status: Status,
+    /// Milisegundos grabados, sin contar las pausas.
+    elapsed: u64,
 }
 
 #[tauri::command(async)]
@@ -166,18 +191,49 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     *recorder.active.lock().unwrap() = Some(Active {
         session,
         path,
-        started: Instant::now(),
+        recorded: Duration::ZERO,
+        running: Some(Instant::now()),
     });
     // Al salir, el hilo principal espera el turno: no se lo puede retener mientras se lo usa.
     drop(turn);
     background::update_recording(app);
-    let _ = app.emit_to(MAIN, "recording-started", ());
+    let _ = app.emit_to(MAIN, "recording-changed", ());
     Ok(())
 }
 
 impl Recorder {
     pub fn is_recording(&self) -> bool {
         self.active.lock().unwrap().is_some()
+    }
+
+    pub fn progress(&self) -> Progress {
+        let active = self.active.lock().unwrap();
+        let status = match &*active {
+            None => Status::Idle,
+            Some(active) if active.running.is_none() => Status::Paused,
+            Some(_) => Status::Recording,
+        };
+        let elapsed = active.as_ref().map_or(Duration::ZERO, Active::elapsed);
+        Progress {
+            status,
+            elapsed: elapsed.as_millis() as u64,
+        }
+    }
+
+    /// Pausa, o reanuda si ya estaba en pausa. Si no se está grabando, no hace nada.
+    fn toggle_pause(&self) -> Result<(), String> {
+        let mut active = self.active.lock().unwrap();
+        let Some(active) = &mut *active else {
+            return Ok(());
+        };
+        if active.running.is_some() {
+            active.recorded = active.elapsed();
+            active.running = None;
+            active.session.pause()
+        } else {
+            active.running = Some(Instant::now());
+            active.session.resume()
+        }
     }
 
     /// Suma a la grabación en curso la cámara que se acaba de mostrar.
@@ -199,13 +255,23 @@ impl Recorder {
     }
 }
 
-/// Milisegundos desde que empezó, o `None` si no se está grabando.
-#[tauri::command]
-pub fn recording_elapsed(recorder: State<Recorder>) -> Option<u64> {
-    let active = recorder.active.lock().unwrap();
-    active
-        .as_ref()
-        .map(|a| a.started.elapsed().as_millis() as u64)
+#[tauri::command(async)]
+pub fn recording_progress(recorder: State<Recorder>) -> Progress {
+    recorder.progress()
+}
+
+#[tauri::command(async)]
+pub fn toggle_pause(app: AppHandle) {
+    pause_or_resume(&app);
+}
+
+pub fn pause_or_resume(app: &AppHandle) {
+    let changed = app.state::<Recorder>().toggle_pause();
+    background::update_recording(app);
+    let _ = app.emit_to(MAIN, "recording-changed", ());
+    if let Err(reason) = changed {
+        finish(app, Some(reason));
+    }
 }
 
 /// El resultado llega a la página como evento, porque también se detiene desde el atajo y el ícono.
@@ -319,6 +385,7 @@ mod tests {
     /// Graba de verdad: necesita el permiso y deja el video para revisarlo.
     /// Con `BOOPCAP_MIC=1` y `BOOPCAP_SYSTEM=1` suma los sonidos.
     /// Con `BOOPCAP_RECT=x,y,ancho,alto` graba esa zona de la pantalla.
+    /// Con `BOOPCAP_PAUSE=2,3` pausa a los 2 segundos y reanuda 3 después.
     /// `BOOPCAP_SOURCE='{"type":"monitor","id":1}' BOOPCAP_SECONDS=5 BOOPCAP_OUT=a.mp4 cargo test -- --ignored graba`
     #[test]
     #[ignore = "necesita una pantalla y permiso de grabación"]
@@ -351,9 +418,14 @@ mod tests {
             Box::new(|reason| eprintln!("cortada: {reason}")),
         )
         .unwrap();
-        thread::sleep(std::time::Duration::from_secs(
-            var("BOOPCAP_SECONDS").parse().unwrap(),
-        ));
+        if let Ok(pause) = std::env::var("BOOPCAP_PAUSE") {
+            let (from, length) = pause.split_once(',').unwrap();
+            thread::sleep(Duration::from_secs(from.parse().unwrap()));
+            session.pause().unwrap();
+            thread::sleep(Duration::from_secs(length.parse().unwrap()));
+            session.resume().unwrap();
+        }
+        thread::sleep(Duration::from_secs(var("BOOPCAP_SECONDS").parse().unwrap()));
         assert!(session.stop().unwrap());
         assert!(fs::metadata(&path).unwrap().len() > 1000);
     }

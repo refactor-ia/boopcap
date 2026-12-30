@@ -10,7 +10,11 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
 
-use crate::{capture::Captures, record, zone};
+use crate::{
+    capture::Captures,
+    record::{self, Status},
+    zone,
+};
 
 pub const MAIN: &str = "main";
 
@@ -26,9 +30,18 @@ const STOP_SHORTCUT: &str = "Cmd+Shift+1";
 #[cfg(not(target_os = "macos"))]
 const STOP_SHORTCUT: &str = "Ctrl+Shift+1";
 
+/// Pausa y reanuda. También solo mientras se graba. Los números del 3 al 6 los usa macOS.
+#[cfg(target_os = "macos")]
+const PAUSE_SHORTCUT: &str = "Cmd+Shift+9";
+#[cfg(not(target_os = "macos"))]
+const PAUSE_SHORTCUT: &str = "Ctrl+Shift+9";
+
+const PAUSE: &str = "Pausar grabación";
+
 /// Lo que cambia en la barra mientras se graba.
 struct Tray {
     icon: TrayIcon,
+    pause: MenuItem<Wry>,
     stop: MenuItem<Wry>,
 }
 
@@ -53,10 +66,14 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         available,
     });
 
+    let pause = MenuItemBuilder::with_id("toggle_pause", PAUSE)
+        .enabled(false)
+        .build(app)?;
     let stop = MenuItemBuilder::with_id("stop_recording", "Detener grabación")
         .enabled(false)
         .build(app)?;
     let menu = MenuBuilder::new(app)
+        .item(&pause)
         .item(&stop)
         .separator()
         .text("capture_zone", "Capturar zona")
@@ -71,7 +88,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         .menu(&menu)
         .on_menu_event(on_menu_event)
         .build(app)?;
-    app.manage(Tray { icon, stop });
+    app.manage(Tray { icon, pause, stop });
     Ok(())
 }
 
@@ -80,40 +97,60 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
 pub fn update_recording(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let recording = handle.state::<record::Recorder>().is_recording();
-        show_recording(&handle, recording);
+        let progress = handle.state::<record::Recorder>().progress();
+        show_recording(&handle, progress.status);
     });
 }
 
 /// Aviso visible mientras se graba, aunque la ventana esté cerrada.
-fn show_recording(app: &AppHandle, recording: bool) {
+fn show_recording(app: &AppHandle, status: Status) {
+    let recording = status != Status::Idle;
+    let paused = status == Status::Paused;
     if let Some(tray) = app.try_state::<Tray>() {
         let _ = tray.stop.set_enabled(recording);
+        let _ = tray.pause.set_enabled(recording);
+        let _ = tray
+            .pause
+            .set_text(if paused { "Reanudar grabación" } else { PAUSE });
         // En Windows el ícono no lleva texto al lado.
-        let _ = tray.icon.set_title(recording.then_some("● Grabando"));
-        let _ = tray.icon.set_tooltip(Some(if recording {
-            "Boopcap está grabando"
-        } else {
-            "Boopcap"
+        let _ = tray.icon.set_title(match status {
+            Status::Idle => None,
+            Status::Recording => Some("● Grabando"),
+            Status::Paused => Some("En pausa"),
+        });
+        let _ = tray.icon.set_tooltip(Some(match status {
+            Status::Idle => "Boopcap",
+            Status::Recording => "Boopcap está grabando",
+            Status::Paused => "Grabación en pausa",
         }));
     }
+    use_shortcut(app, STOP_SHORTCUT, recording, stop_recording);
+    use_shortcut(app, PAUSE_SHORTCUT, recording, toggle_pause);
+}
+
+fn use_shortcut(app: &AppHandle, keys: &'static str, active: bool, action: fn(&AppHandle)) {
     let shortcuts = app.global_shortcut();
-    if shortcuts.is_registered(STOP_SHORTCUT) == recording {
+    if shortcuts.is_registered(keys) == active {
         return;
     }
-    let changed = if recording {
-        shortcuts.on_shortcut(STOP_SHORTCUT, |app, _, event| {
+    let changed = if active {
+        shortcuts.on_shortcut(keys, move |app, _, event| {
             if event.state == ShortcutState::Pressed {
-                stop_recording(app);
+                action(app);
             }
         })
     } else {
-        shortcuts.unregister(STOP_SHORTCUT)
+        shortcuts.unregister(keys)
     };
-    // Sin atajo se detiene igual desde la app o el ícono.
+    // Sin atajo se hace igual desde la app o el ícono.
     if let Err(e) = changed {
-        eprintln!("No se pudo cambiar {STOP_SHORTCUT}: {e}");
+        eprintln!("No se pudo cambiar {keys}: {e}");
     }
+}
+
+fn toggle_pause(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || record::pause_or_resume(&app));
 }
 
 /// Cerrar el video lleva un momento: no puede frenar a la app.
@@ -137,6 +174,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
         "capture_zone" => zone::start(app),
         "stop_recording" => stop_recording(app),
+        "toggle_pause" => toggle_pause(app),
         "open" => open(app),
         "quit" => app.exit(0),
         _ => {}

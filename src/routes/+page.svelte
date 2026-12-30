@@ -12,6 +12,7 @@
   let busy = $state(false);
   // Segundos grabados, o `undefined` si no se está grabando.
   let recorded = $state<number>();
+  let paused = $state(false);
   let stopping = $state(false);
   let audio = $state({ microphone: true, system: false });
   let camera = $state(false);
@@ -61,8 +62,12 @@
   }
 
   async function updateRecorded() {
-    const elapsed = await invoke<number | null>("recording_elapsed");
-    recorded = elapsed === null ? undefined : Math.floor(elapsed / 1000);
+    const { status, elapsed } = await invoke<{
+      status: "idle" | "recording" | "paused";
+      elapsed: number;
+    }>("recording_progress");
+    recorded = status === "idle" ? undefined : Math.floor(elapsed / 1000);
+    paused = status === "paused";
   }
 
   const clock = (seconds: number) =>
@@ -84,7 +89,7 @@
       }),
     );
     const unlistenCamera = listen("camera-closed", () => (camera = false));
-    const unlistenStarted = listen("recording-started", updateRecorded);
+    const unlistenChanged = listen("recording-changed", updateRecorded);
     const unlistenFinished = listen<{ Ok: string } | { Err: string }>(
       "recording-finished",
       ({ payload }) => {
@@ -96,7 +101,7 @@
     );
     return () => {
       clearInterval(timer);
-      for (const pending of [unlisten, unlistenCamera, unlistenStarted, unlistenFinished]) {
+      for (const pending of [unlisten, unlistenCamera, unlistenChanged, unlistenFinished]) {
         pending.then((stop) => stop());
       }
     };
@@ -114,7 +119,10 @@
 
   {#if recorded !== undefined}
     <p class="recording">
-      <span>● Grabando {clock(recorded)}</span>
+      <span>{paused ? "En pausa" : "● Grabando"} {clock(recorded)}</span>
+      <button disabled={stopping} onclick={() => invoke("toggle_pause")}>
+        {paused ? "Reanudar" : "Pausar"}
+      </button>
       <button disabled={stopping} onclick={stopRecording}>
         {stopping ? "Guardando…" : "Detener grabación"}
       </button>

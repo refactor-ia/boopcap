@@ -6,11 +6,17 @@ use std::{
     os::windows::ffi::OsStrExt,
     path::Path,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use windows::{
-    Win32::{Media::MediaFoundation::*, System::Com::CoIncrementMTAUsage},
+    Win32::{
+        Media::MediaFoundation::*,
+        System::{
+            Com::CoIncrementMTAUsage,
+            Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
+        },
+    },
     core::{GUID, PCWSTR, Result as WinResult},
 };
 use windows_capture::{
@@ -32,6 +38,7 @@ use xcap::image::{
 use super::{
     AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
+    timeline::Timeline,
     video_size,
 };
 use crate::zone::Rect;
@@ -44,6 +51,9 @@ type AnyError = Box<dyn Error + Send + Sync>;
 /// Media Foundation mide el tiempo en unidades de 100 ns.
 const SECOND: i64 = 10_000_000;
 const FRAME_TIME: i64 = SECOND / FRAME_RATE as i64;
+
+/// Cada cuánto queda a salvo lo grabado. Si la app se cierra de golpe, el video se abre hasta ahí.
+const FRAGMENT: i64 = 2 * SECOND;
 
 /// Margen para que lleguen todos los sonidos antes de mezclarlos.
 const AUDIO_DELAY: i64 = SECOND / 2;
@@ -84,15 +94,12 @@ struct Capture {
 struct Recording {
     /// `None` cuando ya se cerró el video.
     encoder: Option<Encoder>,
-    /// Último cuadro. El sistema no manda cuadros nuevos si la pantalla no cambia.
-    last: Option<Last>,
+    /// Último cuadro escrito. El sistema no manda cuadros nuevos si la pantalla no cambia.
+    last: Option<Vec<u8>>,
+    /// Último cuadro que llegó durante la pausa: es lo que se ve al reanudar.
+    waiting: Option<Vec<u8>>,
     mixer: Option<Mixer>,
-}
-
-struct Last {
-    pixels: Vec<u8>,
-    time: i64,
-    received: Instant,
+    timeline: Timeline,
 }
 
 impl GraphicsCaptureApiHandler for Capture {
@@ -168,24 +175,59 @@ impl Capture {
             (encoder.width, encoder.height),
         )
         .into_owned();
-        encoder.write(&pixels, time)?;
-        recording.last = Some(Last {
-            pixels,
-            time,
-            received: Instant::now(),
-        });
+        recording.add_frame(pixels, time)?;
         Ok(())
     }
 }
 
 impl Recording {
+    fn new(encoder: Encoder, tracks: usize) -> Self {
+        Self {
+            encoder: Some(encoder),
+            last: None,
+            waiting: None,
+            mixer: (tracks > 0).then(|| Mixer::new(tracks)),
+            timeline: Timeline::new(SECOND),
+        }
+    }
+
+    /// `time` es el momento en que se vio, en el reloj del sistema.
+    fn add_frame(&mut self, pixels: Vec<u8>, time: i64) -> WinResult<()> {
+        if self.timeline.is_paused() {
+            self.waiting = Some(pixels);
+            return Ok(());
+        }
+        self.waiting = None;
+        if let Some(encoder) = &mut self.encoder {
+            encoder.write(&pixels, self.timeline.at(time))?;
+            self.last = Some(pixels);
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, now: i64) -> WinResult<()> {
+        self.timeline.resume(now);
+        match self.waiting.take() {
+            Some(pixels) => self.add_frame(pixels, now),
+            None => Ok(()),
+        }
+    }
+
     /// `time` es `None` si el sistema no sabe cuándo sonó: se asume que sigue a lo anterior.
     /// Lo que suena antes del primer cuadro no entra en el video.
     fn add_audio(&mut self, track: usize, time: Option<i64>, samples: &[f32]) {
         let start = self.encoder.as_ref().and_then(|e| e.first);
         if let (Some(start), Some(mixer)) = (start, &mut self.mixer) {
-            let at = time.map_or(mixer.end(track), |time| to_samples(time - start));
-            mixer.push(track, at, samples);
+            let Some(time) = time else {
+                if !self.timeline.is_paused() {
+                    mixer.push(track, mixer.end(track), samples);
+                }
+                return;
+            };
+            for (time, piece) in self.timeline.pieces(time, samples.len() / CHANNELS) {
+                let piece = piece.start * CHANNELS..piece.end * CHANNELS;
+                mixer.push(track, to_samples(time - start), &samples[piece]);
+            }
         }
     }
 
@@ -194,11 +236,11 @@ impl Recording {
         let (Some(encoder), Some(last)) = (&mut self.encoder, &self.last) else {
             return Ok(());
         };
-        let now = last.now();
+        let now = self.timeline.at(now());
         // Media Foundation puede frenar una pista si la otra no avanza. Con la pantalla quieta se
         // repite el cuadro para que el video vaya siempre delante del sonido.
         if now - encoder.latest > AUDIO_DELAY / 2 {
-            encoder.write(&last.pixels, now)?;
+            encoder.write(last, now)?;
         }
         self.mix(now - AUDIO_DELAY)
     }
@@ -220,18 +262,17 @@ impl Recording {
 
     /// `false` si no llegó ningún cuadro.
     fn finish(&mut self) -> Result<bool, String> {
-        let Some(last) = &self.last else {
+        let Some(last) = self.last.take() else {
             self.encoder = None;
             return Ok(false);
         };
-        let end = last.now();
+        let end = self.timeline.at(now());
         let mixed = self.mix(end);
-        let last = self.last.take().expect("recién se comprobó");
         let mut encoder = self.encoder.take().ok_or("el video ya estaba cerrado")?;
         // Se repite el último cuadro para que el video dure hasta que se detuvo.
         let time = end - FRAME_TIME;
         let repeated = if time > encoder.latest {
-            encoder.write(&last.pixels, time)
+            encoder.write(&last, time)
         } else {
             Ok(())
         };
@@ -245,11 +286,15 @@ impl Recording {
     }
 }
 
-impl Last {
-    /// El momento actual, en el reloj de los cuadros.
-    fn now(&self) -> i64 {
-        self.time + (self.received.elapsed().as_nanos() / 100) as i64
+/// El reloj que usan los cuadros y los sonidos, en unidades de 100 ns.
+fn now() -> i64 {
+    let (mut count, mut frequency) = (0, 0);
+    // SAFETY: solo escriben en las dos variables. No fallan desde Windows XP.
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut frequency);
     }
+    (i128::from(count) * i128::from(SECOND) / i128::from(frequency.max(1))) as i64
 }
 
 fn to_samples(time: i64) -> i64 {
@@ -304,9 +349,14 @@ impl Encoder {
         unsafe {
             start_media_foundation()?;
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 1)?;
+            MFCreateAttributes(&mut attributes, 3)?;
             let attributes = attributes.expect("Media Foundation devolvió los atributos");
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attributes.SetGUID(
+                &MF_TRANSCODE_CONTAINERTYPE,
+                &MFTranscodeContainerType_FMPEG4,
+            )?;
+            attributes.SetUINT64(&MF_MPEG4SINK_MIN_FRAGMENT_DURATION, FRAGMENT as u64)?;
             let writer = MFCreateSinkWriterFromURL(PCWSTR(path.as_ptr()), None, &attributes)?;
 
             let output = video_type(&MFVideoFormat_H264, width, height)?;
@@ -478,11 +528,7 @@ where
     };
     let tracks = sounds.tracks();
     let encoder = Encoder::new(path, video_width, video_height, tracks > 0).map_err(failed)?;
-    let recording = Arc::new(Mutex::new(Recording {
-        encoder: Some(encoder),
-        last: None,
-        mixer: (tracks > 0).then(|| Mixer::new(tracks)),
-    }));
+    let recording = Arc::new(Mutex::new(Recording::new(encoder, tracks)));
     let on_interrupted = Arc::new(on_interrupted);
     let sounds = if tracks > 0 {
         Some(audio::Sounds::start(
@@ -532,6 +578,16 @@ fn check(area: Area, width: u32, height: u32) -> Result<(), String> {
 }
 
 impl Session {
+    pub fn pause(&self) -> Result<(), String> {
+        self.recording.lock().unwrap().timeline.pause(now());
+        Ok(())
+    }
+
+    pub fn resume(&self) -> Result<(), String> {
+        let resumed = self.recording.lock().unwrap().resume(now());
+        resumed.map_err(|e| e.message())
+    }
+
     /// `false` si no llegó a grabar nada.
     pub fn stop(self) -> Result<bool, String> {
         // Si el sistema ya cortó la captura, detenerla da error, pero el video igual se cierra.
@@ -654,11 +710,7 @@ mod tests {
     fn el_sonido_cae_en_su_momento() {
         let path = std::env::temp_dir().join(format!("boopcap-a-{}.mp4", std::process::id()));
         let start = 70_000_000;
-        let mut recording = Recording {
-            encoder: Some(Encoder::new(&path, 320, 240, true).unwrap()),
-            last: None,
-            mixer: Some(Mixer::new(1)),
-        };
+        let mut recording = Recording::new(Encoder::new(&path, 320, 240, true).unwrap(), 1);
         // Tres segundos de video, con el sonido siempre medio segundo atrás. Suena desde el segundo 2.
         for frame in 0..90 {
             let time = start + frame * FRAME_TIME;
@@ -706,6 +758,74 @@ mod tests {
         finished
             .recv_timeout(Duration::from_secs(60))
             .expect("se trabó o falló al escribir");
+    }
+
+    #[test]
+    fn la_pausa_no_queda_en_el_video() {
+        let path = std::env::temp_dir().join(format!("boopcap-p-{}.mp4", std::process::id()));
+        let start = 70_000_000;
+        let mut recording = Recording::new(Encoder::new(&path, 320, 240, true).unwrap(), 1);
+        let frame = |light: u8| vec![light; 320 * 240 * 4];
+        for i in 0..30 {
+            recording
+                .add_frame(frame(0), start + i * FRAME_TIME)
+                .unwrap();
+        }
+        // Un segundo grabado, tres de pausa y otro grabado.
+        recording.timeline.pause(start + SECOND);
+        recording.add_frame(frame(255), start + 2 * SECOND).unwrap();
+        let tone = vec![0.5; SAMPLE_RATE as usize * CHANNELS];
+        recording.add_audio(0, Some(start + 2 * SECOND), &tone);
+        recording.resume(start + 4 * SECOND).unwrap();
+        // Medio segundo cae en la pausa y el otro medio, después.
+        recording.add_audio(0, Some(start + 7 * SECOND / 2), &tone);
+        for i in 1..30 {
+            recording
+                .add_frame(frame(255), start + 4 * SECOND + i * FRAME_TIME)
+                .unwrap();
+        }
+        recording.mix(start + 2 * SECOND).unwrap();
+        recording.encoder.take().unwrap().finish().unwrap();
+
+        let (_, last) = unsafe { read(&path) }.unwrap();
+        assert!((last - 2 * SECOND).abs() < 2 * FRAME_TIME, "último: {last}");
+        let sound = unsafe { first_sound(&path) }.unwrap().unwrap() as i64;
+        let off = sound - i64::from(SAMPLE_RATE);
+        assert!(off.abs() < i64::from(SAMPLE_RATE) / 20, "corrido: {off}");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Una copia del archivo a medio escribir es lo que queda si la app se cierra de golpe.
+    #[test]
+    fn el_video_sin_cerrar_se_abre() {
+        let path = std::env::temp_dir().join(format!("boopcap-s-{}.mp4", std::process::id()));
+        let copy = path.with_extension("copia.mp4");
+        let mut encoder = Encoder::new(&path, 320, 240, true).unwrap();
+        let sound = [0.1; SAMPLE_RATE as usize * CHANNELS];
+        for i in 0..10 * i64::from(FRAME_RATE) {
+            encoder
+                .write(&[128; 320 * 240 * 4], 70_000_000 + i * FRAME_TIME)
+                .unwrap();
+            if i % i64::from(FRAME_RATE) == 0 {
+                encoder
+                    .write_audio(&sound, i / i64::from(FRAME_RATE) * i64::from(SAMPLE_RATE))
+                    .unwrap();
+            }
+        }
+        // La escritura al disco sigue por detrás.
+        std::thread::sleep(Duration::from_secs(2));
+        std::fs::copy(&path, &copy).unwrap();
+        let (column, last) = unsafe { read(&copy) }.unwrap();
+        assert_eq!(column.len(), 240);
+        assert!(last > 5 * SECOND, "se salvó hasta {last}");
+        encoder.finish().unwrap();
+        let (_, last) = unsafe { read(&path) }.unwrap();
+        assert!(
+            (last - 10 * SECOND).abs() < 2 * FRAME_TIME,
+            "cerrado: {last}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&copy).unwrap();
     }
 
     #[test]

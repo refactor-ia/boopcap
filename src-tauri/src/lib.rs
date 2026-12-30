@@ -35,7 +35,8 @@ pub fn run() {
             record::start_recording,
             record::record_zone,
             record::stop_recording,
-            record::recording_elapsed,
+            record::toggle_pause,
+            record::recording_progress,
         ])
         .build(tauri::generate_context!())
         .expect("no se pudo iniciar Boopcap")
