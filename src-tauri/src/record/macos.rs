@@ -332,14 +332,16 @@ impl Writer {
         let limit = Instant::now() + TIMEOUT;
         let mut video_done = false;
         loop {
+            let late = Instant::now() > limit;
             // Van alternados: el codificador puede frenar uno hasta que llegue el otro.
             if !video_done {
                 self.write_until(end)?;
-                video_done = start + self.frames * FRAME_TIME >= end;
-                if video_done {
-                    // SAFETY: ya no entran cuadros.
+                let complete = start + self.frames * FRAME_TIME >= end;
+                if complete || late {
+                    // SAFETY: ya no entran cuadros. Sin esto, el cierre podría esperar más.
                     unsafe { self.video.markAsFinished() };
                 }
+                video_done = complete;
             }
             self.write_audio(end - start)?;
             let audio_done = self
@@ -349,7 +351,7 @@ impl Writer {
             if video_done && audio_done {
                 return Ok(true);
             }
-            if Instant::now() > limit {
+            if late {
                 return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(10));
