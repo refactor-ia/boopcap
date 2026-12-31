@@ -155,13 +155,23 @@ function outlineOf(mark: Mark, stroke: number): Point[] {
   });
 }
 
+/** Largo de la punta de una flecha, y qué parte de él mide cada ala. */
+const headOf = (stroke: number, length: number) =>
+  Math.min(stroke * 3 + length * 0.04 + 4 * Math.sqrt(stroke), length);
+const WING = 0.52;
+
+const lengthOf = ({ points }: Mark) => {
+  const [start, end] = [points[0], points[points.length - 1]];
+  return Math.hypot(end.x - start.x, end.y - start.y);
+};
+
 function drawArrow(context: CanvasRenderingContext2D, start: Point, end: Point, stroke: number) {
   const length = Math.hypot(end.x - start.x, end.y - start.y);
   const angle = Math.atan2(end.y - start.y, end.x - start.x);
-  const head = Math.min(stroke * 3 + length * 0.04 + 4 * Math.sqrt(stroke), length);
+  const head = headOf(stroke, length);
   // De costado, con la cola en cero: después se gira y se lleva a su lugar.
   const [tail, neck] = [stroke * 0.25, (stroke * THICKEST) / 2];
-  const wing = head * 0.52;
+  const wing = head * WING;
   context.save();
   context.translate(start.x, start.y);
   context.rotate(angle);
@@ -355,7 +365,9 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
   }
   const box = boxOf(mark.points);
   if (mark.shape === "block" || mark.shape === "blur") return box;
-  const margin = (strokeOf(mark, unit) / 2) * (mark.shape === "arrow" ? 4 : THICKEST);
+  const stroke = strokeOf(mark, unit);
+  const margin =
+    mark.shape === "arrow" ? WING * headOf(stroke, lengthOf(mark)) : (stroke / 2) * THICKEST;
   return {
     x: box.x - margin,
     y: box.y - margin,
@@ -439,5 +451,17 @@ export function touches(
   }
   const reach = strokeOf(mark, unit) / 2 + 8 * unit;
   const path = isFillable(mark.shape) ? outlineOf(mark, strokeOf(mark, unit)) : mark.points;
+  if (mark.shape === "arrow") {
+    // La punta es más ancha que la línea.
+    const [start, end] = [mark.points[0], mark.points[mark.points.length - 1]];
+    const length = lengthOf(mark);
+    const head = headOf(strokeOf(mark, unit), length);
+    const along = length
+      ? ((point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y)) / length
+      : 0;
+    const back = length - along;
+    if (back >= 0 && back <= head && distance(point, start, end) <= Math.max(reach, back * WING))
+      return true;
+  }
   return path.some((p, i) => distance(point, path[Math.max(i - 1, 0)], p) <= reach);
 }

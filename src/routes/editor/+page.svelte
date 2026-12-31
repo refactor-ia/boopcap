@@ -329,6 +329,7 @@
   }
 
   function cancelDrag() {
+    filling = undefined;
     draft = undefined;
     grabbed = undefined;
     handle = undefined;
@@ -587,6 +588,7 @@
             step="5"
             value={shownFill}
             oninput={(e) => (filling = Number(e.currentTarget.value))}
+            onblur={() => (filling = undefined)}
             onchange={(e) => {
               filling = undefined;
               restyle({ fill: Number(e.currentTarget.value) });
