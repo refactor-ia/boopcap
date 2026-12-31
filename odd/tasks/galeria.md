@@ -18,3 +18,4 @@ Issue: refactor-ia/boopcap#36. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 
 - L1 — Pedido: "podemos agregar una galería dentro de la app para ver las grabaciones y tenerlas a mano ahi así el usuario no tiene que irse a recorrer todo para visualizarlos?".
 - L2 — Va en su propia ventana, para dejarla abierta y ver los videos grandes. Se suman las capturas, porque ya se pueden editar. Muestra todos los MP4 y PNG de la carpeta, no solo los de Boopcap. Afuera: borrar, renombrar, buscar y subcarpetas. Los videos se leen con el protocolo de archivos de Tauri, con permiso archivo por archivo.
+- L3 — Revisión con `nan/glm5.4` y `nan/deepseek-v4-flash`. Se descartan los enlaces simbólicos y el error de un video se ve en el reproductor. Límites aceptados: el permiso de los videos ya listados dura hasta cerrar la app, un archivo con enlace duro cuenta como de la carpeta, y con cientos de videos a la vista la memoria crece.

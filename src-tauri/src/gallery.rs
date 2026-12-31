@@ -120,7 +120,8 @@ fn find(dir: &Path, kind: Kind, name: &str) -> Result<PathBuf, String> {
     if !inside || !is_kind(&path, kind) {
         return Err("Ese archivo no es de la galería.".into());
     }
-    if path.is_file() {
+    // Un enlace podría llevar afuera: solo valen archivos de verdad.
+    if path.symlink_metadata().is_ok_and(|data| data.is_file()) {
         Ok(path)
     } else {
         Err(format!("{name} ya no está en la carpeta."))
@@ -220,6 +221,12 @@ mod tests {
             "..",
         ] {
             assert!(find(&inner, Kind::Image, name).is_err(), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, inner.join("enlace.png")).unwrap();
+            assert!(find(&inner, Kind::Image, "enlace.png").is_err());
+            assert_eq!(list(&inner, Kind::Image).unwrap().len(), 1);
         }
         fs::remove_dir_all(dir).unwrap();
     }

@@ -24,6 +24,8 @@
   let loaded = $state(false);
   let error = $state("");
   let playing = $state.raw<Item>();
+  // Aparte: el aviso de la página queda detrás del video.
+  let unplayable = $state(false);
   let player: HTMLDialogElement;
   // Por nombre y fecha: si un archivo cambia, su miniatura también.
   let thumbnails = $state<Record<string, string>>({});
@@ -87,6 +89,7 @@
       return;
     }
     playing = item;
+    unplayable = false;
     player.showModal();
   }
 
@@ -183,12 +186,15 @@
       <button onclick={() => playing && reveal(playing)} tabindex="0">Ver en la carpeta</button>
       <button onclick={() => player.close()} tabindex="0">Cerrar</button>
     </header>
+    <div role="alert">
+      {#if unplayable}<p class="error">No se pudo reproducir este video. Probá abrirlo desde su carpeta.</p>{/if}
+    </div>
     <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay: todavía no se transcribe, y la persona acaba de pedir verlo -->
     <video
       src={convertFileSrc(playing.path)}
       controls
       autoplay
-      onerror={() => (error = "No se pudo reproducir ese video.")}
+      onerror={() => (unplayable = true)}
     ></video>
   {/if}
 </dialog>
