@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::{
     background::{self, MAIN},
@@ -19,7 +19,7 @@ const MARGIN: f64 = 40.0;
 #[derive(Default)]
 pub struct Bar(Mutex<()>);
 
-/// Muestra la barra si se está grabando, o la cierra si no. Mira el estado de ese momento: aunque
+/// Muestra la barra si se está grabando; si no, la cierra y trae la ventana principal. Mira el estado de ese momento: aunque
 /// una grabación termine mientras la barra se abre, la última llamada deja todo como corresponde.
 ///
 /// Espera al hilo principal: no se puede llamar desde ahí ni con el turno de la grabación tomado.
@@ -29,23 +29,30 @@ pub fn sync(app: &AppHandle) {
     let window = app.get_webview_window(LABEL);
     match (app.state::<Recorder>().is_recording(), window) {
         (true, None) => match open(app) {
-            Ok(()) => {
+            Ok(bar) => {
                 if let Some(main) = app.get_webview_window(MAIN) {
+                    let focused = main.is_focused().unwrap_or(false);
                     let _ = main.hide();
+                    // Quien venía usando el teclado sigue en la barra.
+                    if focused {
+                        let _ = bar.set_focus();
+                    }
                 }
             }
             // La grabación se controla desde la ventana principal, que sigue a la vista.
             Err(e) => eprintln!("No se pudo abrir la barra: {e}"),
         },
-        (false, Some(window)) => {
-            let _ = window.destroy();
-            background::open(app);
+        (false, window) => {
+            if let Some(window) = window {
+                let _ = window.destroy();
+            }
+            background::open_after_capture(app);
         }
-        _ => {}
+        (true, Some(_)) => {}
     }
 }
 
-fn open(app: &AppHandle) -> tauri::Result<()> {
+fn open(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("barra".into()))
         .title("Controles de Boopcap")
         .inner_size(WIDTH, HEIGHT)
@@ -74,8 +81,10 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     #[cfg(target_os = "macos")]
-    crate::camera::stay_visible(&window)?;
-    Ok(())
+    if let Err(e) = crate::camera::stay_visible(&window) {
+        eprintln!("La barra puede no verse en otros escritorios: {e}");
+    }
+    Ok(window)
 }
 
 /// Abajo al centro de la pantalla donde está Boopcap.

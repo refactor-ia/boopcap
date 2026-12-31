@@ -307,9 +307,6 @@ pub fn finish(app: &AppHandle, interrupted: Option<String>) {
     let result = notice(&path, stopped, interrupted);
     background::update_recording(app);
     bar::sync(app);
-    if result.is_err() {
-        let _ = background::show_main(app);
-    }
     let _ = app.emit_to(MAIN, "recording-finished", result);
 }
 
