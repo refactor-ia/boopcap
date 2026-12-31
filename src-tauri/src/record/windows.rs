@@ -36,7 +36,7 @@ use xcap::image::{
 };
 
 use super::{
-    AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
+    AUDIO_BITRATE, Audio, Device, FRAME_RATE, OnInterrupted, Source, bitrate,
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
     timeline::Timeline,
     video_size,
@@ -45,6 +45,7 @@ use crate::zone::Rect;
 
 #[path = "windows_audio.rs"]
 mod audio;
+pub use audio::{find_microphone, microphones};
 
 type AnyError = Box<dyn Error + Send + Sync>;
 

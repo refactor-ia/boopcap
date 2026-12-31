@@ -23,7 +23,7 @@ use objc2_foundation::{
 use objc2_screen_capture_kit::*;
 
 use super::{
-    AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
+    AUDIO_BITRATE, Audio, Device, FRAME_RATE, OnInterrupted, Source, bitrate,
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
     timeline::Timeline,
     video_size,
@@ -32,7 +32,7 @@ use crate::{camera, zone::Rect};
 
 #[path = "macos_audio.rs"]
 mod audio;
-pub use audio::ensure_microphone;
+pub use audio::{ensure_microphone, find_microphone, microphones};
 
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -423,7 +423,8 @@ pub fn start(
         let writer = Arc::new(Mutex::new(writer));
         let on_interrupted = Arc::new(on_interrupted);
         let microphone = if sounds.microphone {
-            Some(audio::Microphone::start(&writer, &on_interrupted)?)
+            let chosen = sounds.chosen(find_microphone)?;
+            Some(audio::Microphone::start(chosen, &writer, &on_interrupted)?)
         } else {
             None
         };

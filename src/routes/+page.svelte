@@ -13,6 +13,8 @@
   type Listed = { id: number; title: string; detail: string };
   type Source = Listed & { type: "monitor" | "window"; key: string };
 
+  type Device = { id: string; name: string };
+
   /** Una ventana colgada puede no responder: se sigue con las demás. */
   const THUMBNAIL_TIMEOUT = 3000;
   const ZONE = "zone";
@@ -38,7 +40,14 @@
   let recorded = $state<number>();
   let paused = $state(false);
   let stopping = $state(false);
-  let audio = $state({ microphone: true, system: false });
+  let audio = $state({
+    microphone: true,
+    system: false,
+    // El micrófono elegido, o `null` para usar el del sistema.
+    device: JSON.parse(localStorage.getItem("microphone") ?? "null") as Device | null,
+  });
+  // `undefined` hasta que se sepa cuáles están conectados.
+  let microphones = $state<Device[]>();
   let camera = $state(false);
   let look = $state(loadLook());
   let settings: Settings;
@@ -50,6 +59,18 @@
   // Si lo elegido ya no está, no se elige otra cosa por la persona.
   const source = $derived([...monitors, ...windows].find(({ key }) => key === picked));
   const target = $derived(picked === ZONE ? "zona" : source && names[source.type]);
+
+  // Lo elegido figura siempre: si no está conectado, no se elige otro por la persona. El aviso va
+  // adelante porque un nombre largo se corta.
+  const microphoneChoices = $derived.by(() => {
+    const chosen = audio.device;
+    if (!chosen || microphones?.some(({ id }) => id === chosen.id)) return microphones ?? [];
+    const name = microphones ? `No conectado: ${chosen.name}` : chosen.name;
+    return [...(microphones ?? []), { id: chosen.id, name }];
+  });
+  const microphoneName = $derived(
+    microphoneChoices.find(({ id }) => id === audio.device?.id)?.name,
+  );
 
   /** Solo recupera el foco cuando el elemento que lo tenía se deshabilitó o desapareció. */
   async function keepFocus(target: () => HTMLElement | null | undefined) {
@@ -157,6 +178,29 @@
   function autoRefresh() {
     if (!listed || busy || recording || Date.now() - refreshedAt < 2000) return;
     refresh();
+  }
+
+  let listingMicrophones = false;
+
+  /** De a un pedido por vez, para no acumularlos si el sistema no contesta. */
+  async function refreshMicrophones() {
+    if (listingMicrophones) return;
+    listingMicrophones = true;
+    try {
+      const connected = await invoke<Device[]>("list_microphones");
+      // Sin cambios no se toca nada: el menú puede estar abierto.
+      if (JSON.stringify(connected) !== JSON.stringify(microphones)) microphones = connected;
+    } catch {
+      // Queda la última lista. Al grabar se comprueba igual que el elegido esté conectado.
+    } finally {
+      listingMicrophones = false;
+    }
+  }
+
+  /** Con el menú abierto, el elegido pudo desconectarse: se recuerda igual, y la lista lo dice. */
+  function pickMicrophone({ value: id, text: name }: HTMLOptionElement) {
+    audio.device = id ? { id, name } : null;
+    localStorage.setItem("microphone", JSON.stringify(audio.device));
   }
 
   function refreshByHand() {
@@ -312,10 +356,16 @@
     const timer = setInterval(() => {
       if (recording) updateRecorded();
     }, 1000);
+    refreshMicrophones();
+    const microphonesTimer = setInterval(() => {
+      if (!document.hidden) refreshMicrophones();
+    }, 2000);
     loadShortcut();
     const listeners = [
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (focused) autoRefresh();
+        if (!focused) return;
+        autoRefresh();
+        refreshMicrophones();
       }),
       // Capturas que empezaron desde el atajo o el ícono de la barra.
       listen<{ Ok: string | null } | { Err: string }>("zone-result", async ({ payload }) => {
@@ -345,6 +395,7 @@
     ];
     return () => {
       clearInterval(timer);
+      clearInterval(microphonesTimer);
       for (const pending of listeners) pending.then((stop) => stop());
       for (const key of Object.keys(thumbnails)) setThumbnail(key);
     };
@@ -464,6 +515,20 @@
               <input type="checkbox" role="switch" bind:checked={audio.microphone} tabindex="0" />
               {@render switchFace("microphone", "Micrófono")}
             </label>
+            {#if audio.microphone}
+              <select
+                aria-label="Qué micrófono usar"
+                title={microphoneName}
+                value={audio.device?.id ?? ""}
+                onchange={(e) => pickMicrophone(e.currentTarget.selectedOptions[0])}
+                tabindex="0"
+              >
+                <option value="">El del sistema</option>
+                {#each microphoneChoices as { id, name } (id)}
+                  <option value={id}>{name}</option>
+                {/each}
+              </select>
+            {/if}
             <label class="switch">
               <input type="checkbox" role="switch" bind:checked={audio.system} tabindex="0" />
               {@render switchFace("system", "Audio del sistema")}
@@ -792,6 +857,28 @@
   .switch :checked ~ .track::after {
     left: 19px;
     background: var(--text);
+  }
+
+  select {
+    width: calc(100% - 16px);
+    min-height: 40px;
+    margin: 0 8px 8px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    background: var(--background);
+    color: var(--text);
+    font: 400 13px var(--font-primary);
+    text-overflow: ellipsis;
+  }
+
+  select:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+
+  select:disabled {
+    opacity: 0.5;
   }
 
   .help {

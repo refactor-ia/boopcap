@@ -68,6 +68,7 @@ pub fn run() {
             shortcuts::shortcuts,
             shortcuts::listen_shortcuts,
             shortcuts::set_shortcut,
+            record::list_microphones,
             record::start_recording,
             record::record_zone,
             record::stop_recording,

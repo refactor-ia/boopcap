@@ -1,6 +1,6 @@
 //! El micrófono y la conversión entre los formatos de audio del sistema y los del mezclador.
 
-use objc2::runtime::Bool;
+use objc2::{rc::autoreleasepool, runtime::Bool};
 use objc2_avf_audio::*;
 use objc2_core_audio_types::*;
 use objc2_core_media::*;
@@ -8,7 +8,7 @@ use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName}
 
 use super::*;
 
-/// Mientras exista, graba el micrófono elegido en el sistema.
+/// Mientras exista, graba un micrófono.
 pub struct Microphone {
     session: Retained<AVCaptureSession>,
     observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
@@ -58,14 +58,17 @@ define_class!(
 );
 
 impl Microphone {
+    /// Sin uno elegido, usa el del sistema.
     pub fn start(
+        chosen: Option<Retained<AVCaptureDevice>>,
         writer: &Arc<Mutex<Writer>>,
         on_interrupted: &Arc<OnInterrupted>,
     ) -> Result<Self, String> {
         let failed = |e| format!("No se pudo usar el micrófono: {}", describe(e));
         // SAFETY: las llamadas siguen la documentación de AVFoundation.
         unsafe {
-            let device = AVCaptureDevice::defaultDeviceWithMediaType(AVMediaTypeAudio.unwrap())
+            let device = chosen
+                .or_else(|| AVCaptureDevice::defaultDeviceWithMediaType(AVMediaTypeAudio.unwrap()))
                 .ok_or("No se encontró ningún micrófono.")?;
             let input =
                 AVCaptureDeviceInput::deviceInputWithDevice_error(&device).map_err(failed)?;
@@ -145,6 +148,40 @@ unsafe fn observe(
             None,
             &block,
         )
+    }
+}
+
+/// Los micrófonos conectados.
+pub fn microphones() -> Result<Vec<Device>, String> {
+    // La ventana los pide todo el tiempo desde hilos que nunca vacían la memoria temporal.
+    autoreleasepool(|_| {
+        // SAFETY: las constantes existen desde macOS 14, que es lo que pide la app.
+        unsafe {
+            let kinds = [AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal];
+            let found =
+                AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
+                    &NSArray::from_slice(&kinds),
+                    AVMediaTypeAudio,
+                    AVCaptureDevicePosition::Unspecified,
+                );
+            Ok(found
+                .devices()
+                .iter()
+                .map(|device| Device {
+                    id: device.uniqueID().to_string(),
+                    name: device.localizedName().to_string(),
+                })
+                .collect())
+        }
+    })
+}
+
+/// `None` si no está conectado.
+pub fn find_microphone(id: &str) -> Option<Retained<AVCaptureDevice>> {
+    // SAFETY: solo consulta los dispositivos.
+    unsafe {
+        AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(id))
+            .filter(|device| device.isConnected())
     }
 }
 
