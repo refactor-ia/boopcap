@@ -459,7 +459,8 @@
     } else if (letter === "escape") {
       cancelDrag();
       selected = undefined;
-    } else if (command || e.altKey) {
+    } else if (command || e.altKey || draft) {
+      // A mitad de un arrastre, el cambio se perdería al soltar.
       return;
     } else if (letter === "tab") {
       // Recorre las marcas con el foco en ellas o después de elegir una con el mouse. Tras la
@@ -468,7 +469,7 @@
       const here = focused === layer || (focused === document.body && selected !== undefined);
       if (tool !== "select" || !here || !step(e.shiftKey ? -1 : 1)) return;
     } else if (Object.hasOwn(toolKeys, letter)) {
-      if (!draft) useTool(toolKeys[letter]);
+      useTool(toolKeys[letter]);
     } else if (letter >= "1" && letter <= "5" && shape !== "block") {
       restyle({ weight: Number(letter) - 1 });
     } else if (letter === "c" && shape !== "blur") {
