@@ -16,6 +16,8 @@
   /** Una ventana colgada puede no responder: se sigue con las demás. */
   const THUMBNAIL_TIMEOUT = 3000;
   const ZONE = "zone";
+  // Por ahora solo Mac arma el video que se acerca a los clics.
+  const mac = navigator.userAgent.includes("Mac");
   const names = { monitor: "pantalla", window: "ventana" };
 
   let monitors = $state<Source[]>([]);
@@ -33,12 +35,15 @@
   let error = $state("");
   // Aparte, para que un fallo al renovar la lista no tape el resultado de una grabación.
   let listError = $state("");
+  // Aparte, porque llega cuando ya se puede estar haciendo otra cosa.
+  let zoomError = $state("");
   let busy = $state(false);
   // Segundos grabados, o `undefined` si no se está grabando.
   let recorded = $state<number>();
   let paused = $state(false);
   let stopping = $state(false);
   let audio = $state({ microphone: true, system: false });
+  let zoom = $state(mac && localStorage.getItem("zoom") === "true");
   let camera = $state(false);
   let look = $state(loadLook());
   let settings: Settings;
@@ -71,7 +76,7 @@
   async function run(action: () => Promise<void>) {
     const focused = document.activeElement as HTMLElement | null;
     busy = true;
-    error = "";
+    error = zoomError = "";
     message = "";
     captured = saved = false;
     try {
@@ -160,7 +165,7 @@
   }
 
   function refreshByHand() {
-    error = "";
+    error = zoomError = "";
     message = "";
     captured = saved = false;
     refresh();
@@ -199,10 +204,14 @@
       });
     } else {
       await run(async () => {
-        if (!source) return invoke("record_zone", { audio });
+        if (!source) return invoke("record_zone", { audio, zoom });
         const { type, id } = source;
-        await invoke("start_recording", { source: { type, id }, audio });
-        if (type === "window" && camera) message = "La cámara no sale al grabar una ventana.";
+        await invoke("start_recording", { source: { type, id }, audio, zoom });
+        if (type !== "window") return;
+        const notices = [];
+        if (camera) notices.push("La cámara no sale al grabar una ventana.");
+        if (zoom) notices.push("Al grabar una ventana no se acerca a los clics.");
+        message = notices.join(" ");
       });
       await updateRecorded();
     }
@@ -274,12 +283,12 @@
       // Dos pulsaciones seguidas no son dos grabaciones.
       return;
     } else if (action === "record_zone") {
-      await run(() => invoke("record_zone", { audio }));
+      await run(() => invoke("record_zone", { audio, zoom }));
       await updateRecorded();
     } else if (action === "record" && source) {
       const [type, id] = source;
       await run(async () => {
-        await invoke("start_recording", { source: { type, id }, audio });
+        await invoke("start_recording", { source: { type, id }, audio, zoom });
       });
       await updateRecorded();
     }
@@ -341,6 +350,16 @@
         saved = "Ok" in payload;
         error = "Err" in payload ? payload.Err : "";
         if (!document.hidden) autoRefresh();
+      }),
+      // El original ya se avisó: si este falla, ese aviso queda.
+      listen<{ Ok: string } | { Err: string }>("zoom-finished", ({ payload }) => {
+        if ("Err" in payload) {
+          zoomError = payload.Err;
+          return;
+        }
+        message = payload.Ok;
+        captured = false;
+        saved = true;
       }),
     ];
     return () => {
@@ -422,6 +441,7 @@
     {/if}
     <div role="alert">
       {#if error}<p class="notice error">{error}</p>{/if}
+      {#if zoomError}<p class="notice error">{zoomError}</p>{/if}
       {#if listError}<p class="notice error">{listError}</p>{/if}
     </div>
     <div role="status">
@@ -469,6 +489,29 @@
               {@render switchFace("system", "Audio del sistema")}
             </label>
           </fieldset>
+          {#if mac}
+            <label class="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                bind:checked={zoom}
+                disabled={busy || recording}
+                onchange={() => localStorage.setItem("zoom", String(zoom))}
+                tabindex="0"
+              />
+              {@render switchFace("zoom", "Acercar al hacer clic")}
+            </label>
+            {#if zoom}
+              <p class="muted help">
+                {#if source?.type === "window"}
+                  Al grabar una ventana no se acerca a los clics.
+                {:else}
+                  Además de la grabación, guarda otro video que se acerca a cada clic. No actúa al
+                  grabar una ventana.
+                {/if}
+              </p>
+            {/if}
+          {/if}
           <label class="switch">
             <input
               type="checkbox"

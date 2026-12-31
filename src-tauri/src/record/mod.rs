@@ -28,11 +28,17 @@ mod platform;
 #[path = "windows.rs"]
 mod platform;
 mod timeline;
+#[cfg(any(target_os = "macos", test))]
+mod zoom;
 
 pub const FRAME_RATE: u32 = 30;
 
 /// Bits por segundo del sonido. Es uno de los cuatro valores que acepta Windows.
 pub const AUDIO_BITRATE: u32 = 160_000;
+
+/// Los clics de la grabación en curso. Quedan solo en memoria.
+#[cfg(target_os = "macos")]
+type Clicks = std::sync::Arc<Mutex<Vec<zoom::Click>>>;
 
 const BUSY: &str = "Ya hay una grabación en curso.";
 
@@ -113,10 +119,22 @@ struct Active {
     source: Source,
     session: platform::Session,
     path: PathBuf,
+    /// Vacío si no se pidió el video que se acerca a los clics.
+    #[cfg(target_os = "macos")]
+    clicks: Clicks,
     /// Lo grabado hasta la última pausa.
     recorded: Duration,
     /// Desde cuándo graba sin parar, o `None` si está en pausa.
     running: Option<Instant>,
+}
+
+/// Una grabación que ya se cerró.
+struct Stopped {
+    path: PathBuf,
+    /// `false` si no llegó a grabar nada.
+    result: Result<bool, String>,
+    #[cfg(target_os = "macos")]
+    clicks: Vec<zoom::Click>,
 }
 
 impl Active {
@@ -146,13 +164,19 @@ pub fn start_recording(
     recorder: State<Recorder>,
     source: Source,
     audio: Audio,
+    zoom: bool,
 ) -> Result<(), String> {
-    start(&app, &recorder, source, audio)
+    start(&app, &recorder, source, audio, zoom)
 }
 
 /// Si se cancela la selección, no graba.
 #[tauri::command(async)]
-pub fn record_zone(app: AppHandle, recorder: State<Recorder>, audio: Audio) -> Result<(), String> {
+pub fn record_zone(
+    app: AppHandle,
+    recorder: State<Recorder>,
+    audio: Audio,
+    zoom: bool,
+) -> Result<(), String> {
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
@@ -168,10 +192,17 @@ pub fn record_zone(app: AppHandle, recorder: State<Recorder>, audio: Audio) -> R
     if rect.width == 0 || rect.height == 0 {
         return Err("La zona es demasiado chica para grabarla.".into());
     }
-    start(&app, &recorder, Source::Zone { monitor, rect }, audio)
+    start(&app, &recorder, Source::Zone { monitor, rect }, audio, zoom)
 }
 
-fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> Result<(), String> {
+/// `zoom` pide además el video que se acerca a los clics. Por ahora, solo en Mac.
+fn start(
+    app: &AppHandle,
+    recorder: &Recorder,
+    source: Source,
+    audio: Audio,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] zoom: bool,
+) -> Result<(), String> {
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
@@ -207,6 +238,12 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     })?;
     *recorder.active.lock().unwrap() = Some(Active {
         source,
+        #[cfg(target_os = "macos")]
+        clicks: if zoom {
+            session.watch_clicks()
+        } else {
+            Clicks::default()
+        },
         session,
         path,
         recorded: Duration::ZERO,
@@ -251,14 +288,19 @@ impl Recorder {
     }
 
     /// Cierra el video. Devuelve `None` si no se estaba grabando.
-    fn stop(&self) -> Option<(PathBuf, Result<bool, String>)> {
+    fn stop(&self) -> Option<Stopped> {
         let _turn = self.turn.lock().unwrap();
         let active = self.active.lock().unwrap().take()?;
-        let stopped = active.session.stop();
-        if stopped == Ok(false) {
+        let result = active.session.stop();
+        if result == Ok(false) {
             let _ = fs::remove_file(&active.path);
         }
-        Some((active.path, stopped))
+        Some(Stopped {
+            path: active.path,
+            result,
+            #[cfg(target_os = "macos")]
+            clicks: std::mem::take(&mut *active.clicks.lock().unwrap()),
+        })
     }
 
     /// Pausa, o reanuda si ya estaba en pausa. Si no se está grabando, no hace nada.
@@ -323,13 +365,53 @@ pub fn stop_recording(app: AppHandle) {
 
 /// Espera a que el archivo quede cerrado. Si no se está grabando, no hace nada.
 pub fn finish(app: &AppHandle, interrupted: Option<String>) {
-    let Some((path, stopped)) = app.state::<Recorder>().stop() else {
+    let Some(stopped) = app.state::<Recorder>().stop() else {
         return;
     };
-    let result = notice(&path, stopped, interrupted);
+    #[cfg(target_os = "macos")]
+    let complete = stopped.result == Ok(true);
+    let result = notice(&stopped.path, stopped.result, interrupted);
     background::update_recording(app);
     bar::sync(app);
     let _ = app.emit_to(MAIN, "recording-finished", result);
+    // Aparte, porque puede tardar: mientras tanto se puede empezar otra grabación.
+    #[cfg(target_os = "macos")]
+    if complete && !stopped.clicks.is_empty() {
+        let app = app.clone();
+        thread::spawn(move || {
+            let result = add_zoom(&stopped.path, &stopped.clicks)
+                .map(|path| format!("Video con acercamientos guardado en {}", path.display()))
+                .map_err(|e| {
+                    format!(
+                        "No se pudo armar el video con acercamientos: {e}. La grabación original \
+                         quedó bien."
+                    )
+                });
+            let _ = app.emit_to(MAIN, "zoom-finished", result);
+        });
+    }
+}
+
+/// Arma, al lado de la grabación, el video que se acerca a los clics. Devuelve dónde quedó.
+#[cfg(target_os = "macos")]
+fn add_zoom(original: &Path, clicks: &[zoom::Click]) -> Result<PathBuf, String> {
+    // Mientras se arma no termina en `.mp4`, así la galería no lo muestra.
+    let partial = original.with_extension("zoom");
+    let made = platform::compose(original, clicks, &partial).and_then(|()| {
+        let dir = original.parent().unwrap_or(Path::new(""));
+        let name = original.file_stem().unwrap_or_default().to_string_lossy();
+        let path = reserve(dir, &format!("{name} zoom")).map_err(|e| e.to_string())?;
+        fs::rename(&partial, &path)
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&path);
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(path)
+    });
+    if made.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    made
 }
 
 /// Al salir no se tocan las ventanas: el hilo principal está acá y no podría atenderlas.
@@ -465,6 +547,49 @@ mod tests {
         thread::sleep(Duration::from_secs(var("BOOPCAP_SECONDS").parse().unwrap()));
         assert!(session.stop().unwrap());
         assert!(fs::metadata(&path).unwrap().len() > 1000);
+    }
+
+    /// Usa un video ya hecho: no graba nada. Los clics van en segundos y píxeles.
+    /// `BOOPCAP_IN=a.mp4 BOOPCAP_CLICKS='3,320,180;6,960,540' cargo test -- --ignored acerca`
+    #[test]
+    #[cfg(target_os = "macos")]
+    #[ignore = "necesita un video"]
+    fn acerca_un_video_real() {
+        let var = |name| std::env::var(name).unwrap();
+        let clicks: Vec<_> = var("BOOPCAP_CLICKS")
+            .split(';')
+            .map(|click| {
+                let part: Vec<f64> = click.split(',').map(|n| n.parse().unwrap()).collect();
+                zoom::Click {
+                    time: part[0],
+                    x: part[1],
+                    y: part[2],
+                }
+            })
+            .collect();
+        let original = PathBuf::from(var("BOOPCAP_IN"));
+        let path = add_zoom(&original, &clicks).unwrap();
+        println!("{}", path.display());
+        assert!(!original.with_extension("zoom").exists());
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn si_no_se_puede_acercar_no_deja_restos() {
+        let dir = std::env::temp_dir().join(format!("boopcap-zoom-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("a.mp4");
+        fs::write(&original, "esto no es un video").unwrap();
+        let click = zoom::Click {
+            time: 1.0,
+            x: 1.0,
+            y: 1.0,
+        };
+        assert!(add_zoom(&original, &[click]).is_err());
+        assert_eq!(fs::read(&original).unwrap(), b"esto no es un video");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

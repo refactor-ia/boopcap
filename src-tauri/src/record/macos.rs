@@ -16,6 +16,7 @@ use objc2::{
 };
 use objc2_av_foundation::*;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::CGDisplayBounds;
 use objc2_core_media::{CMClock, CMSampleBuffer, CMSampleTimingInfo, CMTime, kCMTimeInvalid};
 use objc2_foundation::{
     NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSString, NSURL,
@@ -23,16 +24,20 @@ use objc2_foundation::{
 use objc2_screen_capture_kit::*;
 
 use super::{
-    AUDIO_BITRATE, Audio, FRAME_RATE, OnInterrupted, Source, bitrate,
+    AUDIO_BITRATE, Audio, Clicks, FRAME_RATE, OnInterrupted, Source, bitrate,
     mixer::{CHANNELS, Mixer, SAMPLE_RATE},
     timeline::Timeline,
     video_size,
+    zoom::Area,
 };
 use crate::{camera, zone::Rect};
 
 #[path = "macos_audio.rs"]
 mod audio;
 pub use audio::ensure_microphone;
+#[path = "macos_zoom.rs"]
+mod zoom;
+pub use zoom::compose;
 
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -54,6 +59,8 @@ pub struct Session {
     stream: Retained<SCStream>,
     /// Vacío si se graba una ventana.
     display: Option<u32>,
+    /// Dónde cuentan los clics. Vacío si se graba una ventana, que se puede mover.
+    area: Option<Area>,
     output: Retained<Output>,
     microphone: Option<audio::Microphone>,
 }
@@ -463,10 +470,26 @@ pub fn start(
         Ok(Session {
             stream,
             display: source.display(),
+            area: area(source, scale, (width, height)),
             output,
             microphone,
         })
     }
+}
+
+fn area(source: Source, scale: f64, video: (u32, u32)) -> Option<Area> {
+    let screen = CGDisplayBounds(source.display()?);
+    let part = match source {
+        Source::Zone { rect, .. } => to_points(rect, scale),
+        _ => CGRect::new(CGPoint::ZERO, screen.size),
+    };
+    Some(Area {
+        x: screen.origin.x + part.origin.x,
+        y: screen.origin.y + part.origin.y,
+        width: part.size.width,
+        height: part.size.height,
+        video: (video.0.into(), video.1.into()),
+    })
 }
 
 /// Termina solo cuando se cierra el video.
@@ -572,6 +595,13 @@ impl Session {
                 wait(|done| stream.updateContentFilter_completionHandler(&filter, Some(done)))
             }
         })
+    }
+
+    /// Los clics que se hagan de ahora en más. De una ventana, ninguno.
+    pub fn watch_clicks(&self) -> Clicks {
+        let writer = Arc::downgrade(&self.output.ivars().writer);
+        self.area
+            .map_or_else(Clicks::default, |area| zoom::watch(writer, area))
     }
 
     pub fn pause(&self) -> Result<(), String> {
