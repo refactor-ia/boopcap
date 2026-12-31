@@ -1,9 +1,13 @@
 <script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { onMount } from "svelte";
   import "../../tokens.css";
+  import { colors, type Look } from "$lib/look";
 
   let video: HTMLVideoElement;
   let error = $state("");
+  let look = $state<Look>();
 
   const reasons: Record<string, string> = {
     NotFoundError: "No se encontró ninguna cámara.",
@@ -19,7 +23,7 @@
     async function start() {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 } },
+          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
         });
         if (closed) return stop();
         for (const track of stream.getTracks()) {
@@ -33,18 +37,31 @@
       }
     }
 
+    // Primero escucha: así no se pierde un cambio hecho mientras se abre.
+    const listening = getCurrentWebviewWindow().listen<Look>("camera-look", ({ payload }) => {
+      look = payload;
+    });
+    listening.then(async () => (look ??= (await invoke<Look | null>("camera_look")) ?? undefined));
+
     start();
     return () => {
+      listening.then((unlisten) => unlisten());
       closed = true;
       stop();
     };
   });
 </script>
 
-<main data-tauri-drag-region="deep">
-  <!-- svelte-ignore a11y_media_has_caption: es la cámara en vivo, sin sonido -->
-  <video bind:this={video} muted playsinline hidden={!!error}></video>
-  {#if error}<p role="alert">{error}</p>{/if}
+<main
+  data-tauri-drag-region="deep"
+  class={[look?.shape, look?.halo]}
+  style:--halo={look && colors[look.color]}
+>
+  <div class="picture">
+    <!-- svelte-ignore a11y_media_has_caption: es la cámara en vivo, sin sonido -->
+    <video bind:this={video} muted playsinline hidden={!!error}></video>
+    {#if error}<p role="alert">{error}</p>{/if}
+  </div>
 </main>
 
 <style>
@@ -56,17 +73,49 @@
   }
 
   main {
+    height: 100vh;
+    cursor: grab;
+    user-select: none;
+  }
+
+  /* El margen es el lugar que `camera.rs` suma alrededor para el brillo. */
+  .glow {
+    padding: 24px;
+    box-sizing: border-box;
+  }
+
+  .picture {
+    position: relative;
     display: grid;
     place-items: center;
-    height: 100vh;
+    height: 100%;
     overflow: hidden;
     border-radius: 50%;
     background: var(--background-2);
     color: var(--text);
     font: 13px/1.4 var(--font-primary);
     text-align: center;
-    cursor: grab;
-    user-select: none;
+  }
+
+  .square .picture,
+  .wide .picture,
+  .tall .picture {
+    border-radius: 24px;
+  }
+
+  .glow .picture {
+    box-shadow:
+      0 0 0 3px var(--halo),
+      0 0 18px 3px var(--halo);
+  }
+
+  /* Por dentro y encima del video, así no agranda la ventana. */
+  .border .picture::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 5px solid var(--halo);
+    border-radius: inherit;
   }
 
   video {
@@ -78,6 +127,6 @@
   }
 
   p {
-    padding: 1.5rem;
+    padding: 1rem;
   }
 </style>

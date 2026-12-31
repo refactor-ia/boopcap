@@ -1,13 +1,14 @@
 //! La cámara en una burbuja. Es una ventana más de la pantalla: las grabaciones de pantalla y de
 //! zona la toman porque está ahí.
 
-use std::error::Error;
+use std::{error::Error, sync::Mutex};
 
+use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
 use tauri::LogicalPosition;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
     webview::{PermissionKind, PermissionResponse},
 };
 
@@ -16,8 +17,80 @@ use crate::{background::MAIN, zone::Rect};
 pub const TITLE: &str = "Cámara de Boopcap";
 const LABEL: &str = "camera";
 /// En unidades lógicas.
-const SIZE: f64 = 220.0;
 const MARGIN: f64 = 40.0;
+/// Lugar para el brillo alrededor de la cámara.
+const GLOW: f64 = 24.0;
+
+/// Cómo se ve la cámara. Lo elige y lo recuerda la página principal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look {
+    shape: Shape,
+    size: Size,
+    halo: Halo,
+    color: Color,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Shape {
+    Circle,
+    Square,
+    Wide,
+    Tall,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Size {
+    Small,
+    Medium,
+    Large,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Halo {
+    None,
+    Border,
+    Glow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Color {
+    Violet,
+    Amber,
+    Green,
+    White,
+}
+
+impl Look {
+    /// Medidas de la ventana, en unidades lógicas.
+    fn window_size(self) -> (f64, f64) {
+        // El lado corto de los rectángulos es menor, para que ocupen parecido a las otras formas.
+        let (side, short) = match self.size {
+            Size::Small => (160.0, 126.0),
+            Size::Medium => (220.0, 180.0),
+            Size::Large => (320.0, 261.0),
+        };
+        let long = short * 16.0 / 9.0;
+        let (width, height) = match self.shape {
+            Shape::Circle | Shape::Square => (side, side),
+            Shape::Wide => (long, short),
+            Shape::Tall => (short, long),
+        };
+        let glow = if self.halo == Halo::Glow {
+            2.0 * GLOW
+        } else {
+            0.0
+        };
+        (width + glow, height + glow)
+    }
+}
+
+/// Lo último que pidió la página principal. La cámara lo lee al abrirse.
+#[derive(Default)]
+pub struct CurrentLook(Mutex<Option<Look>>);
 
 #[tauri::command]
 pub fn camera_visible(app: AppHandle) -> bool {
@@ -26,10 +99,11 @@ pub fn camera_visible(app: AppHandle) -> bool {
 
 /// Es async porque crear una ventana desde un comando común traba la app en Windows.
 #[tauri::command(async)]
-pub fn show_camera(app: AppHandle, visible: bool) -> Result<(), String> {
+pub fn show_camera(app: AppHandle, visible: bool, look: Look) -> Result<(), String> {
+    *app.state::<CurrentLook>().0.lock().unwrap() = Some(look);
     match (app.get_webview_window(LABEL), visible) {
         (None, true) => {
-            open(&app).map_err(|e| format!("No se pudo mostrar la cámara: {e}"))?;
+            open(&app, look).map_err(|e| format!("No se pudo mostrar la cámara: {e}"))?;
             #[cfg(target_os = "macos")]
             app.state::<crate::record::Recorder>()
                 .camera_shown()
@@ -43,10 +117,74 @@ pub fn show_camera(app: AppHandle, visible: bool) -> Result<(), String> {
     }
 }
 
-fn open(app: &AppHandle) -> tauri::Result<()> {
+#[tauri::command]
+pub fn camera_look(current: State<CurrentLook>) -> Option<Look> {
+    *current.0.lock().unwrap()
+}
+
+/// Cambia el estilo de la cámara que está abierta.
+#[tauri::command(async)]
+pub fn set_camera_look(app: AppHandle, look: Look) -> Result<(), String> {
+    *app.state::<CurrentLook>().0.lock().unwrap() = Some(look);
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return Ok(());
+    };
+    resize(&window, look).map_err(|e| format!("No se pudo cambiar la cámara: {e}"))?;
+    app.emit_to(LABEL, "camera-look", look)
+        .map_err(|e| format!("No se pudo cambiar la cámara: {e}"))
+}
+
+/// Conserva el centro y no la deja salir de la pantalla.
+fn resize(window: &WebviewWindow, look: Look) -> tauri::Result<()> {
+    let (width, height) = look.window_size();
+    let scale = window.scale_factor()?;
+    let before = area(window.outer_position()?, window.outer_size()?, scale);
+    let unit = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        scale
+    };
+    let mut after = Area {
+        x: before.x + (before.width - width * unit) / 2.0,
+        y: before.y + (before.height - height * unit) / 2.0,
+        width: width * unit,
+        height: height * unit,
+    };
+    if let Some(monitor) = window.current_monitor()? {
+        let work = monitor.work_area();
+        after = keep_inside(
+            after,
+            &area(work.position, work.size, monitor.scale_factor()),
+        );
+    }
+    window.set_size(LogicalSize::new(width, height))?;
+    place(window, after.x, after.y)
+}
+
+/// En las unidades de `Area`.
+fn place(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return window.set_position(LogicalPosition::new(x, y));
+    #[cfg(not(target_os = "macos"))]
+    return window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+fn keep_inside(window: Area, screen: &Area) -> Area {
+    let fit = |start: f64, length: f64, from: f64, available: f64| {
+        start.min(from + available - length).max(from)
+    };
+    Area {
+        x: fit(window.x, window.width, screen.x, screen.width),
+        y: fit(window.y, window.height, screen.y, screen.height),
+        ..window
+    }
+}
+
+fn open(app: &AppHandle, look: Look) -> tauri::Result<()> {
+    let (width, height) = look.window_size();
     let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("camara".into()))
         .title(TITLE)
-        .inner_size(SIZE, SIZE)
+        .inner_size(width, height)
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -61,7 +199,7 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
             PermissionKind::Camera => PermissionResponse::Allow,
             _ => PermissionResponse::Deny,
         });
-    if let Some((x, y)) = corner(app) {
+    if let Some((x, y)) = corner(app, height) {
         builder = builder.position(x, y);
     }
     let window = builder.build()?;
@@ -77,7 +215,7 @@ fn open(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Abajo a la izquierda de la pantalla donde está Boopcap.
-fn corner(app: &AppHandle) -> Option<(f64, f64)> {
+fn corner(app: &AppHandle, height: f64) -> Option<(f64, f64)> {
     let monitor = app.get_webview_window(MAIN)?.current_monitor().ok()??;
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
@@ -85,7 +223,7 @@ fn corner(app: &AppHandle) -> Option<(f64, f64)> {
     let size = area.size.to_logical::<f64>(scale);
     Some((
         position.x + MARGIN,
-        position.y + size.height - SIZE - MARGIN,
+        position.y + size.height - height - MARGIN,
     ))
 }
 
@@ -170,11 +308,14 @@ fn move_into(
     } else {
         scale
     };
-    let (x, y) = bottom_left(&free, SIZE * unit, MARGIN * unit);
-    #[cfg(target_os = "macos")]
-    window.set_position(LogicalPosition::new(x, y))?;
-    #[cfg(not(target_os = "macos"))]
-    window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32))?;
+    let own = window.scale_factor()?;
+    let size = window.outer_size()?.to_logical::<f64>(own);
+    let (x, y) = bottom_left(
+        &free,
+        (size.width * unit, size.height * unit),
+        MARGIN * unit,
+    );
+    place(window, x, y)?;
     Ok(())
 }
 
@@ -193,10 +334,10 @@ fn area(position: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) ->
 }
 
 /// Abajo a la izquierda. Si no hay lugar para el margen, lo achica hasta centrarla.
-fn bottom_left(area: &Area, size: f64, margin: f64) -> (f64, f64) {
-    let x = margin.min((area.width - size) / 2.0);
-    let y = margin.min((area.height - size) / 2.0);
-    (area.x + x, area.y + area.height - size - y)
+fn bottom_left(area: &Area, (width, height): (f64, f64), margin: f64) -> (f64, f64) {
+    let x = margin.min((area.width - width) / 2.0);
+    let y = margin.min((area.height - height) / 2.0);
+    (area.x + x, area.y + area.height - height - y)
 }
 
 /// Elegir una zona oculta la app: la cámara y la barra tienen que seguir ahí. También acompaña a los otros
@@ -240,9 +381,63 @@ mod tests {
 
     #[test]
     fn va_abajo_a_la_izquierda_y_se_centra_si_no_hay_lugar() {
-        let place = |a| bottom_left(&a, 220.0, 40.0);
+        let place = |a| bottom_left(&a, (220.0, 220.0), 40.0);
         assert_eq!(place(area(-100.0, 50.0, 1000.0, 800.0)), (-60.0, 590.0));
         assert_eq!(place(area(0.0, 0.0, 240.0, 800.0)), (10.0, 540.0));
         assert_eq!(place(area(0.0, 0.0, 100.0, 100.0)), (-60.0, -60.0));
+        let wide = bottom_left(&area(0.0, 0.0, 1000.0, 800.0), (320.0, 180.0), 40.0);
+        assert_eq!(wide, (40.0, 580.0));
+    }
+
+    fn look(shape: Shape, size: Size, halo: Halo) -> Look {
+        Look {
+            shape,
+            size,
+            halo,
+            color: Color::Violet,
+        }
+    }
+
+    #[test]
+    fn cada_forma_tiene_su_proporcion_y_el_brillo_suma_lugar() {
+        for size in [Size::Small, Size::Medium, Size::Large] {
+            for shape in [Shape::Circle, Shape::Square] {
+                let (width, height) = look(shape, size, Halo::None).window_size();
+                assert_eq!(width, height);
+            }
+            let (width, height) = look(Shape::Wide, size, Halo::Border).window_size();
+            assert_eq!((width * 9.0, true), (height * 16.0, width > height));
+            let (width, height) = look(Shape::Tall, size, Halo::Border).window_size();
+            assert_eq!((width * 16.0, true), (height * 9.0, width < height));
+        }
+        // La de siempre.
+        let usual = look(Shape::Circle, Size::Medium, Halo::None);
+        assert_eq!(usual.window_size(), (220.0, 220.0));
+        let glowing = look(Shape::Wide, Size::Medium, Halo::Glow);
+        assert_eq!(glowing.window_size(), (368.0, 228.0));
+    }
+
+    #[test]
+    fn al_crecer_no_sale_de_la_pantalla() {
+        let screen = area(-100.0, 0.0, 1000.0, 800.0);
+        let inside = |x, y| {
+            let a = keep_inside(area(x, y, 320.0, 180.0), &screen);
+            (a.x, a.y)
+        };
+        assert_eq!(inside(100.0, 100.0), (100.0, 100.0));
+        assert_eq!(inside(-150.0, 700.0), (-100.0, 620.0));
+        assert_eq!(inside(700.0, -20.0), (580.0, 0.0));
+    }
+
+    #[test]
+    fn entiende_lo_que_manda_la_pagina() {
+        let json = r#"{"shape":"tall","size":"large","halo":"glow","color":"amber"}"#;
+        let expected = Look {
+            shape: Shape::Tall,
+            size: Size::Large,
+            halo: Halo::Glow,
+            color: Color::Amber,
+        };
+        assert_eq!(serde_json::from_str::<Look>(json).unwrap(), expected);
     }
 }
