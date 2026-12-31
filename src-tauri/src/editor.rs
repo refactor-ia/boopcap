@@ -27,8 +27,8 @@ pub struct Editors {
     paths: Mutex<HashMap<String, PathBuf>>,
     /// Las ventanas con marcas que todavía no se guardaron.
     unsaved: Mutex<HashSet<String>>,
-    /// Hay una pregunta a la vista.
-    asking: AtomicBool,
+    /// Las ventanas con la pregunta a la vista.
+    asking: Mutex<HashSet<String>>,
     /// Se pidió salir: cuando no quede nada pendiente, la app se cierra.
     quitting: AtomicBool,
 }
@@ -91,7 +91,7 @@ pub fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
 /// Con Escape, o si el diálogo se va sin elegir nada, se sigue editando.
 fn ask_to_save(window: &WebviewWindow) {
     let editors = window.state::<Editors>();
-    if editors.asking.swap(true, Ordering::Relaxed) {
+    if !editors.asking.lock().unwrap().insert(window.label().into()) {
         return;
     }
     let editor = window.clone();
@@ -107,7 +107,7 @@ fn ask_to_save(window: &WebviewWindow) {
         ))
         .show_with_result(move |answer| {
             let editors = editor.state::<Editors>();
-            editors.asking.store(false, Ordering::Relaxed);
+            editors.asking.lock().unwrap().remove(editor.label());
             match answer {
                 MessageDialogResult::Custom(chosen) if chosen == SAVE => {
                     let _ = editor.emit_to(editor.label(), "editor-save", ());
@@ -122,13 +122,15 @@ fn ask_to_save(window: &WebviewWindow) {
 
 /// Si queda algo sin guardar, muestra esa captura y pregunta en vez de dejar salir.
 pub fn can_quit(app: &AppHandle) -> bool {
-    let pending = app.state::<Editors>().unsaved.lock().unwrap().clone();
+    let editors = app.state::<Editors>();
+    let pending = editors.unsaved.lock().unwrap().clone();
     let Some(window) = pending
         .iter()
         .find_map(|label| app.get_webview_window(label))
     else {
         return true;
     };
+    editors.quitting.store(true, Ordering::Relaxed);
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();

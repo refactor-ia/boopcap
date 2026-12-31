@@ -487,7 +487,12 @@
     e.preventDefault();
   }
 
-  const unsaved = $derived(marks !== savedMarks || !!writing?.mark.text?.trim());
+  // Cuenta también lo que está a medias. Vaciar un texto que ya existía lo borra.
+  const unsaved = $derived(
+    marks !== savedMarks ||
+      !!draft ||
+      (!!writing && (writing.index !== undefined || !!writing.mark.text?.trim())),
+  );
 
   // Al cerrar la ventana o la app, Rust pregunta si hay algo pendiente.
   $effect(() => {
