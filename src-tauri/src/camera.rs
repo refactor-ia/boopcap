@@ -161,9 +161,10 @@ fn resize(app: &AppHandle, window: &WebviewWindow, look: Look) -> Result<(), Box
             &area(work.position, work.size, monitor.scale_factor()),
         );
     }
+    // Si no se puede saber qué se graba, el estilo cambia igual.
     let recorded = match app.state::<Recorder>().source() {
-        Some(Source::Monitor { id }) => Some(recorded_area(app, id, None)?),
-        Some(Source::Zone { monitor, rect }) => Some(recorded_area(app, monitor, Some(rect))?),
+        Some(Source::Monitor { id }) => recorded_area(app, id, None).ok(),
+        Some(Source::Zone { monitor, rect }) => recorded_area(app, monitor, Some(rect)).ok(),
         _ => None,
     };
     if let Some(recorded) = recorded.filter(|r| r.whole.contains(&before)) {
