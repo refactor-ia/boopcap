@@ -416,7 +416,10 @@
     return merged;
   }
 
-  async function save() {
+  let running: Promise<void> | undefined;
+  const save = () => (running = write());
+
+  async function write() {
     // A mitad de un arrastre faltaría esa marca: podría ser la que tapa un dato.
     if (!image || saving || draft) return;
     finishText();
@@ -500,12 +503,14 @@
   });
 
   onMount(() => {
-    const saving = getCurrentWebviewWindow().listen("editor-save", async () => {
-      await save();
+    const listening = getCurrentWebviewWindow().listen("editor-save", async () => {
+      // Puede haber un guardado en curso: hay que esperarlo.
+      await running;
+      if (unsaved) await save();
       // Si falló, queda abierta con el error a la vista.
       await invoke("close_editor", { saved: !unsaved });
     });
-    return () => saving.then((stop) => stop());
+    return () => listening.then((stop) => stop());
   });
 
   onMount(async () => {
