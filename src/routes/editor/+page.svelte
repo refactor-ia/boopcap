@@ -19,15 +19,19 @@
     drawMarks,
     extend,
     fontSize,
+    handlesOf,
     isFillable,
     isMarker,
+    isPath,
     levels,
     LINE_HEIGHT,
     move,
     shapes,
+    stretch,
     touches,
     unitOf,
     weights,
+    type Handle,
     type Mark,
     type Point,
     type Shape,
@@ -59,6 +63,11 @@
   let draft = $state.raw<Mark>();
   let selected = $state<number>();
   let grabbed: Point | undefined;
+  // El tirador que se arrastra, si se está cambiando el tamaño en vez de moviendo.
+  let handle: Handle | undefined;
+  let cursor = $state<string>();
+  // Lo que dejó la última flecha del teclado: varias seguidas son un solo paso para deshacer.
+  let nudged: Mark | undefined;
   // El dedo o el mouse que empezó: los demás no mueven ni terminan el trazo.
   let pointer: number | undefined;
   let past = $state.raw<Mark[][]>([]);
@@ -70,23 +79,30 @@
   const place = $derived(image && layout(image.width, image.height, backdrop));
   const unit = $derived(image ? unitOf(image.width, image.height) : 1);
   const scale = $derived(place ? shownWidth / place.width : 1);
-  const current = $derived(
+  const active = $derived(
     writing ? writing.mark : selected === undefined ? undefined : marks[selected],
   );
+  // Al dibujar, lo último queda a mano para ajustarlo, pero el color y el grosor son de lo próximo.
+  const current = $derived(writing || tool === "select" ? active : undefined);
   const shape = $derived(current?.shape ?? tool);
   const usesMarker = $derived(isMarker(shape));
   const color = $derived(current?.color ?? (usesMarker ? marker : ink));
   const shownWeight = $derived(current?.weight ?? (shape === "blur" ? level : weight));
   const shownFill = $derived(current?.fill ?? (current ? 0 : fill));
   const outline = $derived.by(() => {
-    const mark = grabbed ? (draft ?? current) : current;
+    const mark = grabbed ? (draft ?? active) : active;
     return mark && layer && bounds(layer.getContext("2d")!, mark, unit);
+  });
+  const handles = $derived.by(() => {
+    if (writing || !active) return [];
+    return handlesOf(grabbed && draft ? draft : active, 44 / scale);
   });
 
   function change(next: Mark[]) {
     past = [...past, marks];
     future = [];
     marks = next;
+    nudged = undefined;
     message = "";
   }
 
@@ -96,6 +112,7 @@
     future = [marks, ...future];
     marks = past[past.length - 1];
     past = past.slice(0, -1);
+    nudged = undefined;
     selected = undefined;
     message = "";
   }
@@ -105,6 +122,7 @@
     if (future.length === 0) return;
     past = [...past, marks];
     [marks, ...future] = future;
+    nudged = undefined;
     selected = undefined;
     message = "";
   }
@@ -119,8 +137,8 @@
   /** Cambia la marca elegida o el texto que se escribe, y lo que se usa para las próximas. */
   function restyle(style: Partial<Pick<Mark, "color" | "weight" | "fill">>) {
     if (writing) Object.assign(writing.mark, style);
-    else if (selected !== undefined && !matches(marks[selected], style)) {
-      change(replace(selected, { ...marks[selected], ...style }));
+    else if (current && selected !== undefined && !matches(current, style)) {
+      change(replace(selected, { ...current, ...style }));
     }
     if (style.fill !== undefined) fill = style.fill;
     if (style.weight !== undefined && shape === "blur") level = style.weight;
@@ -152,6 +170,34 @@
     return index < 0 ? undefined : index;
   }
 
+  function handleAt(point: Point) {
+    // Al dibujar hay que apuntarle justo: lo próximo suele empezar pegado a lo anterior.
+    const reach = (tool === "select" ? 8 : 4.5) / scale;
+    return handles.find(({ x, y }) => Math.hypot(point.x - x, point.y - y) <= reach);
+  }
+
+  /** Muestra para dónde se puede tirar de cada punto. */
+  function hover(point: Point) {
+    const found = handleAt(point);
+    if (!found) cursor = undefined;
+    else if (found.end !== undefined) cursor = "grab";
+    else if (!found.side.x) cursor = "ns-resize";
+    else if (!found.side.y) cursor = "ew-resize";
+    else cursor = found.side.x === found.side.y ? "nwse-resize" : "nesw-resize";
+  }
+
+  /** Ajuste fino, en píxeles de la captura. */
+  function nudge(dx: number, dy: number) {
+    if (selected === undefined || draft) return;
+    const mark = move(marks[selected], dx, dy);
+    if (marks[selected] === nudged) {
+      marks = replace(selected, mark);
+      future = [];
+      message = "";
+    } else change(replace(selected, mark));
+    nudged = mark;
+  }
+
   function press(e: PointerEvent) {
     if (e.button !== 0 || saving || draft) return;
     // El clic no tiene que sacarle el foco al texto antes de guardarlo.
@@ -159,7 +205,17 @@
     // Sin esto, Cmd+C copiaría un aviso seleccionado antes en vez de la imagen.
     getSelection()?.removeAllRanges();
     if (writing) return finishText();
+    // Las flechas del teclado pasan a mover la marca, no la herramienta que tenía el foco.
+    (document.activeElement as HTMLElement | null)?.blur();
     const point = pointOf(e);
+    handle = handleAt(point);
+    if (handle && selected !== undefined) {
+      layer!.setPointerCapture(e.pointerId);
+      pointer = e.pointerId;
+      grabbed = point;
+      draft = marks[selected];
+      return;
+    }
     if (tool === "text") {
       const index = markAt(point, "text");
       const mark = index === undefined ? undefined : marks[index];
@@ -192,21 +248,31 @@
   }
 
   function drag(e: PointerEvent) {
-    if (!draft || e.pointerId !== pointer) return;
     const point = pointOf(e);
-    draft =
-      grabbed && selected !== undefined
-        ? move(marks[selected], point.x - grabbed.x, point.y - grabbed.y)
-        : extend(draft, point);
+    if (!draft) return hover(point);
+    if (e.pointerId !== pointer) return;
+    if (!grabbed || selected === undefined) draft = extend(draft, point);
+    else {
+      const [dx, dy] = [point.x - grabbed.x, point.y - grabbed.y];
+      draft = handle
+        ? stretch(marks[selected], handle, { x: handle.x + dx, y: handle.y + dy })
+        : move(marks[selected], dx, dy);
+    }
   }
 
   function release(e: PointerEvent) {
     if (!draft || e.pointerId !== pointer) return;
     if (grabbed && selected !== undefined) {
-      const [from, to] = [marks[selected].points[0], draft.points[0]];
-      if (from.x !== to.x || from.y !== to.y) change(replace(selected, draft));
+      const { points } = draft;
+      const same = marks[selected].points.every(
+        ({ x, y }, i) => x === points[i]?.x && y === points[i].y,
+      );
+      if (!same) change(replace(selected, draft));
     } else if (draft.points.length > 1) {
       change([...marks, draft]);
+      // Queda con sus tiradores. Un trazo a mano no: molestarían para seguir escribiendo. Un
+      // difuminado tampoco: moverlo sin querer destaparía lo que cubre.
+      if (!isPath(draft.shape) && draft.shape !== "blur") selected = marks.length - 1;
     }
     cancelDrag();
   }
@@ -214,6 +280,7 @@
   function cancelDrag() {
     draft = undefined;
     grabbed = undefined;
+    handle = undefined;
   }
 
   function finishText() {
@@ -271,7 +338,7 @@
       .map((mark, i) => {
         if (selected !== i) return mark;
         if (draft && grabbed) return draft;
-        return filling === undefined ? mark : { ...mark, fill: filling };
+        return filling === undefined || !current ? mark : { ...mark, fill: filling };
       })
       .filter((_, i) => writing?.index !== i);
     if (draft && !grabbed) shown.push(draft);
@@ -325,6 +392,14 @@
       save();
     } else if (letter === "delete" || letter === "backspace") {
       remove();
+    } else if (letter.startsWith("arrow") && selected !== undefined) {
+      // En un control, las flechas son del control.
+      if (e.target instanceof HTMLInputElement) return;
+      const step = e.shiftKey ? 10 : 1;
+      if (letter === "arrowleft") nudge(-step, 0);
+      else if (letter === "arrowright") nudge(step, 0);
+      else if (letter === "arrowup") nudge(0, -step);
+      else nudge(0, step);
     } else if (letter === "escape") {
       cancelDrag();
       selected = undefined;
@@ -356,7 +431,7 @@
       {value}
       aria-label={label}
       bind:group={tool}
-      onchange={() => (selected = undefined)}
+      onchange={() => value !== "select" && (selected = undefined)}
       tabindex="0"
     />
     <Icon name={value} />
@@ -388,7 +463,7 @@
   <div class="work">
     <div class="tools">
       <div class="set" role="radiogroup" aria-label="Herramienta">
-        {@render toolOption("select", "Elegir y mover")}
+        {@render toolOption("select", "Elegir, mover y ajustar")}
         {#each Object.entries(shapes) as [value, label] (value)}
           {@render toolOption(value as Shape, label)}
         {/each}
@@ -465,6 +540,7 @@
         <canvas bind:this={canvas} aria-label="Vista del resultado"></canvas>
         <canvas
           class={["layer", tool]}
+          style:cursor
           bind:this={layer}
           aria-label="Anotaciones"
           onpointerdown={press}
@@ -480,6 +556,15 @@
             style:width="{outline.width * scale}px"
             style:height="{outline.height * scale}px"
           ></div>
+        {/if}
+        {#if place}
+          {#each handles as { x, y, side, end } (`${side.x} ${side.y} ${end}`)}
+            <div
+              class="handle"
+              style:left="{(x + place.x) * scale}px"
+              style:top="{(y + place.y) * scale}px"
+            ></div>
+          {/each}
         {/if}
         {#if writing && place}
           <textarea
@@ -668,6 +753,17 @@
     position: absolute;
     border: 1px dashed var(--text);
     outline: 1px dashed var(--background);
+    pointer-events: none;
+  }
+
+  .handle {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    margin: -4.5px;
+    border: 1.5px solid var(--brand-500);
+    border-radius: 50%;
+    background: var(--text);
     pointer-events: none;
   }
 

@@ -15,6 +15,7 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - S10 — "dar fondo a las formas con control de opacidad".
 - S11 — Más grosores finos: "el mínimo queda muy grueso para mi".
 - S12 — Trazo con presión en formas y flechas: "arranca con un grosor y termina con otro", "cuando arranca finito y termina mas grueso da una sensasión como de presión al dibujar".
+- S13 — "que estas figuras fueran objetos y se pueda variar su forma sin tener que hacerlas desde cero", con "ajuste fino".
 - S6 — Se usa con teclado, con foco visible y contraste AA. En Windows compila y pasa los tests en CI; la prueba en una PC real queda afuera.
 
 ## Tasks
@@ -23,6 +24,7 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - [ ] T2 — S4, S6: anotaciones
 - [ ] T3 — S5, S6: preferencias de guardado
 - [ ] T4 — S7 a S12: fondos con dibujo, bloque fluo, difuminado, relleno y trazo con presión
+- [ ] T5 — S13: tiradores y ajuste fino
 
 ## Log
 
@@ -39,3 +41,5 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - L11 — T4. Diez fondos con dibujo, pintados por la app: no hay imágenes que descargar ni licenciar. Cinco grosores en vez de tres. Flechas, líneas, formas y dibujo a mano empiezan finos y terminan gruesos. El relleno usa el color de la forma. El difuminado promedia la zona en bloques: lo original no queda en el archivo guardado, pero sí en la captura original, que no se toca. En una prueba con texto ficticio, "Suave" dejaba adivinar números y desde "Fuerte" no se leía; por eso los dos primeros niveles avisan y se empieza en "Fuerte". Las marcas de versiones anteriores no existen: no se guardan.
 - L12 — Revisión adversaria del difuminado. Se corrigieron dos escapes: donde la captura tiene transparencias se traslucía el original, y un nivel suave encima de uno fuerte lo debilitaba. Además, un difuminado tapa las anotaciones que ya estaban debajo, "Tapar" usa un color fijo y no se puede guardar a mitad de un arrastre. Límite: con letras muy grandes, "Fuerte" y "Muy fuerte" pueden dejar reconocer formas; para datos críticos, "Tapar".
 - L13 — Juan probó la app conjunta de `f54b7c8` o `af7855e`, con las herramientas nuevas y los filtros: bloque fluo, grosores, relleno, fondos con dibujo y difuminado, "impecable". Del trazo: "me gusta vamos bien encaminados pero hay un defecto [...] ves como termina el trazo en las figuras estas? queda raro. Capaz podemos inventar algo para que no sea lineal? y termine con el ancho que tiene el primer punto?". En rectángulos y elipses el trazo engrosa hacia la mitad y vuelve a afinar.
+- L14 — Pedido: "se podría lograr que estas figuras fueran objetos y se pueda variar su forma sin tener que hacerlas desde cero? [...] PIenso en el resaltado por ejemplo a veces en la primer selección que uno hace no queda del todo bien y tenes que correrlo un milimetro ese ajuste fino a veces es complicado". S13 y T5: tiradores para cambiar tamaño y forma, y flechas del teclado para correr de a un píxel, o de a diez con Shift. Lo recién dibujado queda con sus tiradores sin cambiar de herramienta; el color y el grosor siguen siendo de lo próximo que se dibuje. Un difuminado se mueve, estira y borra solo con la herramienta de elegir: en la prueba, dibujar otro desde la misma esquina lo deformaba y destapaba el dato.
+- L15 — Revisión de T5. Límite: elegir y estirar necesitan el mouse; con teclado se mueve y se borra lo ya elegido.

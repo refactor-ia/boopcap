@@ -60,7 +60,7 @@ export const LINE_HEIGHT = 1.25;
 const fontOf = (mark: Mark, unit: number) =>
   `500 ${fontSize(mark.weight, unit)}px Inter, system-ui, sans-serif`;
 
-const isPath = (shape: Shape) => shape === "highlight" || shape === "pen";
+export const isPath = (shape: Shape) => shape === "highlight" || shape === "pen";
 export const isMarker = (shape: string) => shape === "highlight" || shape === "block";
 export const isFillable = (shape: string) => shape === "rect" || shape === "ellipse";
 
@@ -361,6 +361,55 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
     y: box.y - margin,
     width: box.width + 2 * margin,
     height: box.height + 2 * margin,
+  };
+}
+
+/** Tirador: `x` e `y` dicen qué borde mueve, de -1 a 1. En una línea o flecha, `end` es la punta. */
+export type Handle = Point & { side: Point; end?: number };
+
+/** Los del medio de cada lado solo entran si hay lugar: `room` es ese mínimo. */
+export function handlesOf(mark: Mark, room: number): Handle[] {
+  if (mark.shape === "text") return [];
+  if (mark.shape === "arrow" || mark.shape === "line")
+    return [mark.points[0], mark.points[mark.points.length - 1]].map((point, end) => ({
+      ...point,
+      side: { x: 0, y: 0 },
+      end,
+    }));
+  const box = boxOf(mark.points);
+  const handles: Handle[] = [];
+  for (const y of [-1, 0, 1])
+    for (const x of [-1, 0, 1]) {
+      if (!x && !y) continue;
+      if ((!x && box.width < room) || (!y && box.height < room)) continue;
+      const at = { x: box.x + ((x + 1) / 2) * box.width, y: box.y + ((y + 1) / 2) * box.height };
+      handles.push({ ...at, side: { x, y } });
+    }
+  return handles;
+}
+
+/** La marca con ese tirador llevado a `to`. Un trazo a mano se estira entero. */
+export function stretch(mark: Mark, { side, end }: Handle, to: Point): Mark {
+  if (end !== undefined) {
+    const points = [mark.points[0], mark.points[mark.points.length - 1]];
+    points[end] = to;
+    return { ...mark, points };
+  }
+  const box = boxOf(mark.points);
+  const from = { x: side.x < 0 ? to.x : box.x, y: side.y < 0 ? to.y : box.y };
+  const until = {
+    x: side.x > 0 ? to.x : box.x + box.width,
+    y: side.y > 0 ? to.y : box.y + box.height,
+  };
+  if (!isPath(mark.shape)) return { ...mark, points: [from, until] };
+  const scaled = (value: number, start: number, length: number, a: number, b: number) =>
+    length ? a + ((value - start) / length) * (b - a) : value;
+  return {
+    ...mark,
+    points: mark.points.map(({ x, y }) => ({
+      x: scaled(x, box.x, box.width, from.x, until.x),
+      y: scaled(y, box.y, box.height, from.y, until.y),
+    })),
   };
 }
 
