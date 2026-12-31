@@ -1,0 +1,8 @@
+{
+  "name": "boopcap-spike-motor",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "mediabunny": "1.66.8"
+  }
+}

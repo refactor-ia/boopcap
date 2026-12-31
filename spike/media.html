@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8">
+<style>
+  body { margin: 0; width: 3840px; height: 9360px; overflow: hidden; background: #fbfbfd; font: 28px/44px -apple-system, "Segoe UI", sans-serif; color: #1d1d1f }
+  aside { position: absolute; width: 700px; height: 100%; background: #23272f; color: #c9d1d9 }
+  main { position: absolute; left: 760px; width: 2980px; columns: 2; column-gap: 60px }
+  code { font: 24px/44px Menlo, Consolas, monospace; color: #0550ae; white-space: pre }
+  div { padding-left: 24px; border-bottom: 1px solid #d0d7de } b { color: #cf222e }
+</style><aside id="a"></aside><main id="m"></main>
+<script>
+  const words = "función ventana cuadro editor zoom pista audio color texto línea menú botón proyecto archivo exportar".split(" ");
+  const pick = (i, k) => words[(i * 7 + k * k * 3 + i * k) % words.length];
+  for (let i = 0; i < 212; i++) a.insertAdjacentHTML("beforeend", `<div>▸ ${pick(i, 1)}/${pick(i, 2)}-${i}.ts</div>`);
+  for (let i = 0; i < 420; i++) m.insertAdjacentHTML("beforeend", i % 3
+    ? `<div><b>${i}</b> ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((k) => pick(i, k)).join(" ")}</div>`
+    : `<div><code>const ${pick(i, 3).normalize("NFD").replace(/[^a-z]/g, "")}${i} = await ${"compose"}(${i * 37}, "#${(i * 99991 % 16777216).toString(16).padStart(6, "0")}");</code></div>`);
+</script>
