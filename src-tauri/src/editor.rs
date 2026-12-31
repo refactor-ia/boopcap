@@ -34,7 +34,7 @@ pub fn edit_last_capture(app: AppHandle, last: State<LastCapture>) -> Result<(),
     open(&app, path).map_err(|e| format!("No se pudo abrir el editor: {e}"))
 }
 
-fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
+pub fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
     let editors = app.state::<Editors>();
     let label = format!("editor-{}", editors.opened.fetch_add(1, Ordering::Relaxed));
     let title = path.file_stem().map_or_else(
