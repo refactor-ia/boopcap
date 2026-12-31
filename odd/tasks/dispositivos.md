@@ -1,0 +1,23 @@
+# dispositivos — Elegir micrófono y cámara
+
+Issue: refactor-ia/boopcap#49. Roadmap: #2. Mac y Windows.
+
+## Specs
+
+- S1 — "tenemos que tener la posibilidad de elegir que mic usar, lo mismo la cámara por si tenemo smuchas".
+- S2 — Se elige en la ventana principal, debajo de cada interruptor, y se recuerda. La primera opción es "El del sistema", que sigue al predeterminado, como hasta ahora.
+- S3 — Si lo elegido no está conectado, se ve en la lista y, al grabar, se avisa y no se graba. Nunca se usa otro sin decirlo.
+- S4 — Vale también para las grabaciones que empiezan con un atajo, aunque la ventana esté oculta.
+- S5 — Si se conecta o desconecta un dispositivo con la ventana abierta, la lista se actualiza.
+- S6 — Ver la lista no pide permisos ni enciende nada.
+- S7 — Se usa con teclado, con foco visible. En Windows compila y pasa los tests; la prueba en una PC real queda afuera.
+
+## Tasks
+
+- [ ] T1 — S1 a S7: micrófono
+- [ ] T2 — S1 a S7: cámara
+
+## Log
+
+- L1 — Pedido: "tenemos que tener la posibilidad de elegir que mic usar, lo mismo la cámara por si tenemo smuchas."
+- L2 — Se guarda el identificador del sistema junto con el nombre, para poder decir cuál falta. En la página, como el resto de lo elegido para grabar. La cámara va aparte: la abre la página, y puede que no dé los nombres sin encenderla; eso se comprueba antes de escribirla.
