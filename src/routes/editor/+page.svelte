@@ -95,8 +95,6 @@
   });
   const handles = $derived.by(() => {
     if (writing || !active) return [];
-    // Un difuminado se estira solo a propósito: dibujar otro encima no puede destapar lo que cubre.
-    if (active.shape === "blur" && tool !== "select") return [];
     return handlesOf(grabbed && draft ? draft : active, 44 / scale);
   });
 
@@ -104,6 +102,7 @@
     past = [...past, marks];
     future = [];
     marks = next;
+    nudged = undefined;
     message = "";
   }
 
@@ -113,6 +112,7 @@
     future = [marks, ...future];
     marks = past[past.length - 1];
     past = past.slice(0, -1);
+    nudged = undefined;
     selected = undefined;
     message = "";
   }
@@ -122,6 +122,7 @@
     if (future.length === 0) return;
     past = [...past, marks];
     [marks, ...future] = future;
+    nudged = undefined;
     selected = undefined;
     message = "";
   }
@@ -269,8 +270,9 @@
       if (!same) change(replace(selected, draft));
     } else if (draft.points.length > 1) {
       change([...marks, draft]);
-      // Queda con sus tiradores. Un trazo a mano no: molestarían para seguir escribiendo.
-      if (!isPath(draft.shape)) selected = marks.length - 1;
+      // Queda con sus tiradores. Un trazo a mano no: molestarían para seguir escribiendo. Un
+      // difuminado tampoco: moverlo sin querer destaparía lo que cubre.
+      if (!isPath(draft.shape) && draft.shape !== "blur") selected = marks.length - 1;
     }
     cancelDrag();
   }
