@@ -230,8 +230,8 @@
     if (corner.end === undefined) {
       // Que achicar no la haga desaparecer ni la dé vuelta.
       const start = all.find(({ side }) => side.x === -1 && side.y === -1)!;
-      if (dx < 0) to.x = Math.max(to.x, Math.min(corner.x, start.x + 8));
-      if (dy < 0) to.y = Math.max(to.y, Math.min(corner.y, start.y + 8));
+      if (dx < 0) to.x = Math.max(to.x, Math.min(corner.x, start.x + 8 * unit));
+      if (dy < 0) to.y = Math.max(to.y, Math.min(corner.y, start.y + 8 * unit));
     }
     settle(stretch(marks[selected], corner, to), grow);
   }
