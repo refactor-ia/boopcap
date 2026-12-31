@@ -56,6 +56,8 @@ pub fn run() {
             editor::edit_last_capture,
             editor::editor_image,
             editor::save_edited,
+            editor::editor_unsaved,
+            editor::close_editor,
             camera::camera_visible,
             camera::show_camera,
             camera::camera_look,

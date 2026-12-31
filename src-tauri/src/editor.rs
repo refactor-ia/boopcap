@@ -1,19 +1,21 @@
 //! El editor de capturas. Cada captura abre su ventana; la página compone la imagen y acá se guarda.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
     sync::{
         Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
 use tauri::{
-    AppHandle, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     ipc::{InvokeBody, Request, Response},
 };
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogResult};
 use xcap::image::{self, ImageFormat, RgbaImage};
 
 use crate::capture::{LastCapture, finish, store};
@@ -23,7 +25,16 @@ use crate::capture::{LastCapture, finish, store};
 pub struct Editors {
     opened: AtomicU32,
     paths: Mutex<HashMap<String, PathBuf>>,
+    /// Las ventanas con marcas que todavía no se guardaron.
+    unsaved: Mutex<HashSet<String>>,
+    /// Las ventanas con la pregunta a la vista.
+    asking: Mutex<HashSet<String>>,
+    /// Se pidió salir: cuando no quede nada pendiente, la app se cierra.
+    quitting: AtomicBool,
 }
+
+const SAVE: &str = "Guardar y cerrar";
+const DISCARD: &str = "Cerrar sin guardar";
 
 /// Abre la última captura guardada. Es async porque crea una ventana.
 #[tauri::command(async)]
@@ -53,13 +64,102 @@ pub fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
         .inspect_err(|_| {
             editors.paths.lock().unwrap().remove(&label);
         })?;
-    let app = app.clone();
+    let editor = window.clone();
     window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            app.state::<Editors>().paths.lock().unwrap().remove(&label);
+        let editors = editor.state::<Editors>();
+        match event {
+            WindowEvent::CloseRequested { api, .. }
+                if editors.unsaved.lock().unwrap().contains(&label) =>
+            {
+                api.prevent_close();
+                ask_to_save(&editor);
+            }
+            WindowEvent::Destroyed => {
+                editors.paths.lock().unwrap().remove(&label);
+                editors.unsaved.lock().unwrap().remove(&label);
+                let app = editor.app_handle();
+                if editors.quitting.load(Ordering::Relaxed) && can_quit(app) {
+                    app.exit(0);
+                }
+            }
+            _ => {}
         }
     });
     Ok(())
+}
+
+/// Con Escape, o si el diálogo se va sin elegir nada, se sigue editando.
+fn ask_to_save(window: &WebviewWindow) {
+    let editors = window.state::<Editors>();
+    if !editors.asking.lock().unwrap().insert(window.label().into()) {
+        return;
+    }
+    let editor = window.clone();
+    window
+        .dialog()
+        .message("Las anotaciones que no guardes se pierden.")
+        .title("¿Guardar los cambios de esta captura?")
+        .parent(window)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            SAVE.into(),
+            DISCARD.into(),
+            "Seguir editando".into(),
+        ))
+        .show_with_result(move |answer| {
+            let editors = editor.state::<Editors>();
+            editors.asking.lock().unwrap().remove(editor.label());
+            match answer {
+                MessageDialogResult::Custom(chosen) if chosen == SAVE => {
+                    let _ = editor.emit_to(editor.label(), "editor-save", ());
+                }
+                MessageDialogResult::Custom(chosen) if chosen == DISCARD => {
+                    let _ = editor.destroy();
+                }
+                _ => editors.quitting.store(false, Ordering::Relaxed),
+            }
+        });
+}
+
+/// Si queda algo sin guardar, muestra esa captura y pregunta en vez de dejar salir.
+pub fn can_quit(app: &AppHandle) -> bool {
+    let editors = app.state::<Editors>();
+    let pending = editors.unsaved.lock().unwrap().clone();
+    let Some(window) = pending
+        .iter()
+        .find_map(|label| app.get_webview_window(label))
+    else {
+        return true;
+    };
+    editors.quitting.store(true, Ordering::Relaxed);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    ask_to_save(&window);
+    false
+}
+
+#[tauri::command]
+pub fn editor_unsaved(window: WebviewWindow, editors: State<Editors>, unsaved: bool) {
+    let mut all = editors.unsaved.lock().unwrap();
+    if unsaved {
+        all.insert(window.label().into());
+    } else {
+        all.remove(window.label());
+    }
+}
+
+/// La respuesta a «Guardar y cerrar». Si no se pudo guardar, sigue abierta y ya no se sale.
+#[tauri::command]
+pub fn close_editor(
+    window: WebviewWindow,
+    editors: State<Editors>,
+    saved: bool,
+) -> Result<(), String> {
+    if !saved {
+        editors.quitting.store(false, Ordering::Relaxed);
+        return Ok(());
+    }
+    window.destroy().map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]

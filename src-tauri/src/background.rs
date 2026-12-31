@@ -8,9 +8,12 @@ use tauri::{
     tray::{TrayIcon, TrayIconBuilder},
 };
 use tauri_plugin_global_shortcut::Builder;
+#[cfg(target_os = "macos")]
+use {objc2::MainThreadMarker, objc2_app_kit::NSApplication, std::sync::OnceLock};
 
 use crate::{
     capture::Captures,
+    editor,
     record::{self, Status},
     settings, shortcuts, zone,
 };
@@ -31,6 +34,12 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     // Si una combinación está ocupada, Boopcap funciona igual y Preferencias lo avisa.
     app.handle().plugin(Builder::new().build())?;
     shortcuts::apply(app.handle());
+
+    #[cfg(target_os = "macos")]
+    if let Err(e) = ask_before_quit(app.handle()) {
+        // La app anda igual: al salir no preguntaría por lo que falta guardar.
+        eprintln!("No se pudo preguntar al salir: {e}");
+    }
 
     let pause = MenuItemBuilder::with_id("toggle_pause", PAUSE)
         .enabled(false)
@@ -56,6 +65,45 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         .build(app)?;
     app.manage(Tray { icon, pause, stop });
     Ok(())
+}
+
+/// Cmd+Q, el menú del Dock y apagar la Mac no pasan por Tauri: sin esto cerrarían la app sin poder
+/// preguntar por lo que falta guardar.
+#[cfg(target_os = "macos")]
+fn ask_before_quit(app: &AppHandle) -> Result<(), &'static str> {
+    use objc2::{
+        ffi::class_addMethod,
+        runtime::{AnyObject, Imp, Sel},
+        sel,
+    };
+
+    type ShouldTerminate = extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize;
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    /// Los valores de `NSApplicationTerminateReply`: 1 deja salir y 0 no.
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+        APP.get().is_none_or(editor::can_quit).into()
+    }
+
+    let _ = APP.set(app.clone());
+    let main = MainThreadMarker::new().ok_or("no es el hilo principal")?;
+    let delegate = NSApplication::sharedApplication(main)
+        .delegate()
+        .ok_or("la app no tiene delegate")?;
+    let class: *const _ = AsRef::<AnyObject>::as_ref(&*delegate).class();
+    // SAFETY: la firma es la que documenta AppKit. Si el método ya existiera, no se reemplaza.
+    let added = unsafe {
+        class_addMethod(
+            class.cast_mut(),
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
+            c"Q@:@".as_ptr(),
+        )
+    };
+    added
+        .as_bool()
+        .then_some(())
+        .ok_or("ya había una pregunta al salir")
 }
 
 /// Actualiza el ícono y el atajo. Corre en el hilo principal y lee el estado ahí, así dos cambios
@@ -110,7 +158,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "stop_recording" => stop_recording(app),
         "toggle_pause" => toggle_pause(app),
         "open" => open(app),
-        "quit" => app.exit(0),
+        "quit" if editor::can_quit(app) => app.exit(0),
         _ => {}
     }
 }

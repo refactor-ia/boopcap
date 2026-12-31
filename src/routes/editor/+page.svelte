@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { onMount } from "svelte";
   import "../../app.css";
   import {
@@ -73,7 +74,10 @@
   // El relleno mientras se arrastra el control: recién al soltar es un paso para deshacer.
   let filling = $state<number>();
 
-  let marks = $state.raw<Mark[]>([]);
+  const none: Mark[] = [];
+  let marks = $state.raw(none);
+  // Las que ya están en un archivo.
+  let savedMarks = $state.raw(none);
   // Lo que se está dibujando o moviendo: entra en `marks` al soltar.
   let draft = $state.raw<Mark>();
   let selected = $state<number>();
@@ -412,17 +416,22 @@
     return merged;
   }
 
-  async function save() {
+  let running: Promise<void> | undefined;
+  const save = () => (running = write());
+
+  async function write() {
     // A mitad de un arrastre faltaría esa marca: podría ser la que tapa un dato.
     if (!image || saving || draft) return;
     finishText();
     selected = undefined;
+    const written = marks;
     saving = true;
     error = "";
     try {
       const png = await new Promise<Blob | null>((done) => result(image!).toBlob(done, "image/png"));
       if (!png) throw "La imagen es demasiado grande para guardarla.";
       message = await invoke<string>("save_edited", await png.arrayBuffer());
+      savedMarks = written;
     } catch (e) {
       error = String(e);
     } finally {
@@ -480,6 +489,29 @@
     }
     e.preventDefault();
   }
+
+  // Cuenta también lo que está a medias. Vaciar un texto que ya existía lo borra.
+  const unsaved = $derived(
+    marks !== savedMarks ||
+      !!draft ||
+      (!!writing && (writing.index !== undefined || !!writing.mark.text?.trim())),
+  );
+
+  // Al cerrar la ventana o la app, Rust pregunta si hay algo pendiente.
+  $effect(() => {
+    invoke("editor_unsaved", { unsaved });
+  });
+
+  onMount(() => {
+    const listening = getCurrentWebviewWindow().listen("editor-save", async () => {
+      // Puede haber un guardado en curso: hay que esperarlo.
+      await running;
+      if (unsaved) await save();
+      // Si falló, queda abierta con el error a la vista.
+      await invoke("close_editor", { saved: !unsaved });
+    });
+    return () => listening.then((stop) => stop());
+  });
 
   onMount(async () => {
     try {
