@@ -26,3 +26,4 @@ Issue: refactor-ia/boopcap#52. Roadmap: #2.
 - L5 — Segunda revisión con `nan/glm5.4`: dio por resuelto lo del Dock y marcó otro BLOCKING, que la app podía quedar imposible de cerrar. Era falso: `can_quit` deja salir si no hay ninguna ventana pendiente. Lo confirmó una pasada adversaria con `nan/deepseek-v4-flash`, que además encontró dos fallas ciertas, corregidas: después de responder la app no terminaba de salir, y lo que estaba a medio dibujar o escribir no contaba como pendiente.
 - L6 — Revisión nativa de T1 y T2, aprobada. Corregido: «Guardar y cerrar» espera a un guardado que ya estaba en curso.
 - L7 — Se publica en GitHub. Sin tiendas: "creo que no lo voy a publicar en tiendas". Se usa el perfil de Apple que Juan ya tenía en su llavero.
+- L8 — Pedido: "tenemos forma de embellecer esto?", por la ventana del instalador. Ahora tiene fondo, íconos grandes en su lugar y la indicación de arrastrar. La app es la misma.

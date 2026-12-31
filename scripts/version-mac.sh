@@ -11,18 +11,18 @@ out=${1:?Falta la carpeta de salida}
 version=$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json | head -1)
 mkdir -p "$out"
 
-pnpm tauri build --target universal-apple-darwin --bundles app
-app="${CARGO_TARGET_DIR:-src-tauri/target}/universal-apple-darwin/release/bundle/macos/Boopcap.app"
+# Con APP se usa una ya compilada y firmada.
+if [ -z "${APP:-}" ]; then
+  pnpm tauri build --target universal-apple-darwin --bundles app
+fi
+app="${APP:-${CARGO_TARGET_DIR:-src-tauri/target}/universal-apple-darwin/release/bundle/macos/Boopcap.app}"
 codesign --verify --deep --strict "$app"
 
-# `hdiutil` y no el `.dmg` de Tauri, que abre ventanas del Finder para acomodar los íconos.
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "$stage/Boopcap.app"
-ln -s /Applications "$stage/Aplicaciones"
+# Con `dmgbuild` y no el `.dmg` de Tauri, que abre ventanas del Finder para acomodar los íconos.
 dmg="$out/Boopcap-$version.dmg"
 rm -f "$dmg"
-hdiutil create -quiet -volname "Boopcap $version" -srcfolder "$stage" -format UDZO "$dmg"
+uvx --from dmgbuild==2.0.0 dmgbuild -s scripts/instalador/ajustes.py -D app="$app" \
+  "Boopcap $version" "$dmg"
 codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
 
 if [ -n "${NOTARY_PROFILE:-}" ]; then
