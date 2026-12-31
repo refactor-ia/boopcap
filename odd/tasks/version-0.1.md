@@ -21,3 +21,4 @@ Issue: refactor-ia/boopcap#52. Roadmap: #2.
 
 - L1 — Pedido: "te parece si sacamos nuestra primer release?". Decidido por Juan: "Solo Mac", "Sí, con mi nombre" y "Solo español". El editor de video no la frena: va en la próxima.
 - L2 — T1. Al cerrar un editor con marcas sin guardar se pregunta: guardar y cerrar, cerrar sin guardar o seguir editando. Si guardar falla, no se cierra. Salir de la app, también con Cmd+Q, muestra primero esa captura. El fondo solo no cuenta como cambio, porque se recuerda para la próxima.
+- L3 — T2. README nuevo, con los atajos sacados de `shortcuts.rs` y del editor. Las dos imágenes son de la simulación, con datos de ejemplo. Dice que en Intel y en Windows no se probó.
