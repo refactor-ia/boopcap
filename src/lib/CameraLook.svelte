@@ -1,7 +1,37 @@
 <script lang="ts">
   import { colors, options, type Look } from "./look";
+  import { loadLut, lutName, MAX_FILE_SIZE, parseCube, saveLut } from "./lut";
 
   let { look = $bindable(), onchange }: { look: Look; onchange: () => void } = $props();
+
+  let hasLut = $state(!!loadLut());
+  let name = $state(lutName());
+  let error = $state("");
+  let file: HTMLInputElement;
+
+  function pickFilter(filter: string) {
+    error = "";
+    // En Mac un menú no puede abrir el selector de archivos: hace falta un clic en un botón.
+    if (filter === "custom" && !hasLut) error = "Primero cargá un archivo .cube con el botón.";
+    else pick("filter", filter);
+  }
+
+  async function readLut() {
+    const chosen = file.files?.[0];
+    file.value = "";
+    if (!chosen) return;
+    error = "";
+    try {
+      if (chosen.size > MAX_FILE_SIZE) throw "Ese archivo es demasiado grande para ser un LUT.";
+      const chosenName = chosen.name.replace(/\.cube$/i, "");
+      saveLut(parseCube(await chosen.text()), chosenName);
+      name = chosenName;
+      hasLut = true;
+      pick("filter", "custom");
+    } catch (e) {
+      error = typeof e === "string" ? e : "No se pudo guardar ese filtro.";
+    }
+  }
 
   function pick(key: keyof Look, value: string) {
     look = { ...look, [key]: value };
@@ -65,11 +95,36 @@
       {/each}
     </div>
   {/if}
+  <div class="filter">
+    <select
+      aria-label="Filtro de color de la cámara"
+      value={look.filter}
+      onchange={(e) => {
+        pickFilter(e.currentTarget.value);
+        // Si se cancela la elección del archivo, sigue el que estaba.
+        e.currentTarget.value = look.filter;
+      }}
+      tabindex="0"
+    >
+      {#each Object.entries(options.filter) as [value, label] (value)}
+        <option {value}>{label}</option>
+      {/each}
+    </select>
+    <button onclick={() => file.click()} tabindex="0" title="Elegir un archivo .cube">
+      {hasLut ? "Cambiar LUT" : "Cargar LUT"}
+    </button>
+    <input bind:this={file} type="file" accept=".cube" hidden onchange={readLut} />
+  </div>
+  {#if look.filter === "custom" && name}
+    <p class="name" title={name}>LUT: {name}</p>
+  {/if}
+  <div role="alert">{#if error}<p class="error">{error}</p>{/if}</div>
 </div>
 
 <style>
   .look {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     padding: 8px 8px 0;
   }
@@ -99,12 +154,49 @@
     color: var(--text);
   }
 
-  input {
+  label input {
     position: absolute;
     inset: 0;
     margin: 0;
     opacity: 0;
     cursor: pointer;
+  }
+
+  .filter {
+    display: grid;
+    gap: 8px;
+  }
+
+  select {
+    flex: 1;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    background: var(--background);
+    color: var(--text);
+    font: 400 13px var(--font-primary);
+  }
+
+  select:focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+  }
+
+  .filter button {
+    min-height: 40px;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+
+  .name {
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  .error {
+    color: var(--video-signal-problem);
   }
 
   .shape {
