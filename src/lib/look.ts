@@ -4,6 +4,16 @@ export const options = {
   size: { small: "Chica", medium: "Mediana", large: "Grande" },
   halo: { none: "Sin halo", border: "Borde", glow: "Brillo" },
   color: { violet: "Violeta", amber: "Ámbar", green: "Verde", white: "Blanco" },
+  filter: {
+    none: "Sin filtro",
+    warm: "Cálido",
+    cool: "Frío",
+    film: "Cine",
+    vintage: "Gastado",
+    vivid: "Vívido",
+    mono: "Blanco y negro",
+    custom: "Mi LUT…",
+  },
 } as const;
 
 type Options = typeof options;
@@ -17,7 +27,13 @@ export const colors: Record<Look["color"], string> = {
 };
 
 const KEY = "camera-look";
-const usual: Look = { shape: "circle", size: "medium", halo: "none", color: "violet" };
+const usual: Look = {
+  shape: "circle",
+  size: "medium",
+  halo: "none",
+  color: "violet",
+  filter: "none",
+};
 
 export function loadLook(): Look {
   try {

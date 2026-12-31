@@ -7,6 +7,7 @@
   import CameraLook from "$lib/CameraLook.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import { loadLook, saveLook } from "$lib/look";
+  import { loadLut, packLut } from "$lib/lut";
 
   type Listed = { id: number; title: string; detail: string };
   type Source = Listed & { type: "monitor" | "window"; key: string };
@@ -199,12 +200,19 @@
   async function toggleCamera() {
     await run(async () => {
       try {
+        if (camera) await sendLut();
         await invoke("show_camera", { visible: camera, look });
       } finally {
         camera = await invoke<boolean>("camera_visible");
       }
     });
     autoRefresh();
+  }
+
+  /** Va antes que el estilo: la cámara lo pide cuando se entera del cambio. */
+  async function sendLut() {
+    const lut = look.filter === "custom" && loadLut();
+    if (lut) await invoke("set_camera_lut", packLut(lut));
   }
 
   let changingLook = false;
@@ -219,6 +227,7 @@
     try {
       while (changeLookAgain) {
         changeLookAgain = false;
+        await sendLut();
         await invoke("set_camera_look", { look });
       }
     } catch (e) {

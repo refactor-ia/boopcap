@@ -9,11 +9,13 @@ Issue: refactor-ia/boopcap#26. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - S3 — "agregar un halo a la camara": sin halo (como siempre), borde o brillo, en cuatro colores.
 - S4 — Se elige en la ventana principal, debajo del interruptor de Cámara, y se ve al instante, también mientras se graba. Lo que se ve es lo que sale en el video.
 - S5 — Boopcap recuerda lo elegido al volver a abrirlo.
+- S7 — "posibilidad de aplicar LUT's a la camara": filtros incluidos y uno propio desde un archivo `.cube`. Se ve al instante, sale en el video y Boopcap lo recuerda.
 - S6 — Al cambiar de forma o tamaño, la cámara no se sale de la pantalla. Sigue valiendo que, al empezar a grabar, entra entera en lo que se graba.
 
 ## Tasks
 
-- [ ] T1 — S1 a S6
+- [x] T1 — S1 a S6 (PR 27)
+- [ ] T2 — S7: filtros de color
 
 ## Log
 
@@ -21,3 +23,4 @@ Issue: refactor-ia/boopcap#26. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - L2 — Se empieza por la cámara, que es lo primero que pidió. El auto zoom y los fondos para capturas esperan que Juan decida el orden: el zoom necesita guardar pantalla, cámara y clics por separado.
 - L3 — Lo elegido se guarda en la página principal (`localStorage`), que es la única que lo cambia; Rust solo recibe el estilo y ajusta la ventana. La ventana de la cámara crece 24 puntos por lado cuando hay brillo, para que no se corte.
 - L4 — Revisión. Los cambios de estilo van de a uno y gana el último. Mientras se graba, si la cámara estaba adentro de la pantalla o la zona, al agrandarla sigue adentro. La cámara no se dibuja hasta conocer su estilo.
+- L5 — Pedido: "posibilidad de aplicar LUT's a la camara? no se que tan complejo es eso?". S7 y T2. Seis filtros incluidos, calculados por la app, y uno propio desde un archivo `.cube` 3D de hasta 64. El color se aplica con WebGL en la ventana de la cámara; sin filtro no se dibuja nada extra. Afuera: LUT 1D, rangos de color distintos de 0 a 1 y control de intensidad.
