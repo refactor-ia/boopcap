@@ -12,6 +12,8 @@
   let error = $state("");
   // Se está abriendo la cámara elegida.
   let searching = $state(false);
+  // Para encontrarla hubo que encender un instante la del sistema.
+  let borrowing = $state(false);
   let look = $state<Look>();
   let canvas: HTMLCanvasElement;
   let filter: ReturnType<typeof createFilter> | undefined;
@@ -94,7 +96,11 @@
       if (known || late()) return known;
       // El sistema puede no dar los nombres hasta que haya una cámara encendida. Se enciende la
       // predeterminada solo para pedirlos, sin mostrarla.
-      const usual = await open();
+      borrowing = true;
+      const usual = await open().catch((e: Error) => {
+        const reason = reasons[e.name] ?? e.message;
+        throw `Para encontrar la cámara «${device.name}» hay que encender un instante la del sistema, y no se pudo: ${reason}`;
+      });
       try {
         return late() ? null : await match(device);
       } finally {
@@ -115,6 +121,7 @@
         if (late()) return;
         error = "";
         searching = !!device;
+        borrowing = false;
         let id: string | null = null;
         if (device) {
           // La anterior sigue encendida mientras tanto: así el sistema ya da los nombres.
@@ -185,7 +192,11 @@
     {#if error}
       <p role="alert">{error}</p>
     {:else if searching}
-      <p role="status">Buscando la cámara elegida…</p>
+      <p role="status">
+        {borrowing
+          ? "Se enciende un instante la cámara del sistema para buscar la elegida. No se muestra ni se graba."
+          : "Buscando la cámara elegida…"}
+      </p>
     {/if}
   </div>
 </main>
