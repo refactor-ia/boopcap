@@ -1,0 +1,23 @@
+# version-0.1 — Primera versión pública
+
+Issue: refactor-ia/boopcap#52. Roadmap: #2.
+
+## Specs
+
+- S1 — "te parece si sacamos nuestra primer release?": v0.1.0, marcada como preliminar, solo para Mac con macOS 14 o posterior. Windows se anuncia como en camino, sin descarga.
+- S2 — Se instala sin advertencias: firmada con Developer ID a nombre del dueño, aprobada por Apple y en un `.dmg`. Anda en Apple Silicon y en Intel.
+- S3 — Cerrar el editor de capturas con marcas sin guardar no las pierde en silencio.
+- S4 — El README dice qué hace, cómo se instala, qué permisos pide y para qué, y todos los atajos. En español.
+- S5 — Las notas de la versión dicen qué trae y qué falta.
+- S6 — Lo publicado es la misma app que probó el dueño, con su huella para comprobarlo.
+
+## Tasks
+
+- [ ] T1 — S3: avisar antes de cerrar el editor
+- [ ] T2 — S4: README
+- [ ] T3 — S1, S2, S5, S6: compilar, firmar, aprobar, probar y publicar
+
+## Log
+
+- L1 — Pedido: "te parece si sacamos nuestra primer release?". Decidido por Juan: "Solo Mac", "Sí, con mi nombre" y "Solo español". El editor de video no la frena: va en la próxima.
+- L2 — T1. Al cerrar un editor con marcas sin guardar se pregunta: guardar y cerrar, cerrar sin guardar o seguir editando. Si guardar falla, no se cierra. Salir de la app, también con Cmd+Q, muestra primero esa captura. El fondo solo no cuenta como cambio, porque se recuerda para la próxima.

@@ -2,6 +2,8 @@
 
 use std::{error::Error, thread};
 
+#[cfg(target_os = "macos")]
+use tauri::menu::MenuItemKind;
 use tauri::{
     App, AppHandle, Manager, Wry,
     menu::{MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder},
@@ -11,6 +13,7 @@ use tauri_plugin_global_shortcut::Builder;
 
 use crate::{
     capture::Captures,
+    editor,
     record::{self, Status},
     settings, shortcuts, zone,
 };
@@ -31,6 +34,9 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     // Si una combinación está ocupada, Boopcap funciona igual y Preferencias lo avisa.
     app.handle().plugin(Builder::new().build())?;
     shortcuts::apply(app.handle());
+
+    #[cfg(target_os = "macos")]
+    replace_quit(app)?;
 
     let pause = MenuItemBuilder::with_id("toggle_pause", PAUSE)
         .enabled(false)
@@ -55,6 +61,19 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         .on_menu_event(on_menu_event)
         .build(app)?;
     app.manage(Tray { icon, pause, stop });
+    Ok(())
+}
+
+/// El «Salir» de siempre cierra la app sin avisarle: no se podría preguntar por lo que falta guardar.
+#[cfg(target_os = "macos")]
+fn replace_quit(app: &App) -> tauri::Result<()> {
+    let menu = app.menu().map(|menu| menu.items()).transpose()?;
+    if let Some(MenuItemKind::Submenu(first)) = menu.unwrap_or_default().first() {
+        // Es el último del menú de la app.
+        first.remove_at(first.items()?.len() - 1)?;
+        let quit = MenuItemBuilder::with_id("quit", "Salir de Boopcap");
+        first.append(&quit.accelerator("Cmd+Q").build(app)?)?;
+    }
     Ok(())
 }
 
@@ -110,7 +129,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "stop_recording" => stop_recording(app),
         "toggle_pause" => toggle_pause(app),
         "open" => open(app),
-        "quit" => app.exit(0),
+        "quit" if editor::can_quit(app) => app.exit(0),
         _ => {}
     }
 }

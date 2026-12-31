@@ -1,5 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
+  import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
   import { onMount } from "svelte";
   import "../../app.css";
   import {
@@ -73,7 +74,10 @@
   // El relleno mientras se arrastra el control: recién al soltar es un paso para deshacer.
   let filling = $state<number>();
 
-  let marks = $state.raw<Mark[]>([]);
+  const none: Mark[] = [];
+  let marks = $state.raw(none);
+  // Las que ya están en un archivo.
+  let savedMarks = $state.raw(none);
   // Lo que se está dibujando o moviendo: entra en `marks` al soltar.
   let draft = $state.raw<Mark>();
   let selected = $state<number>();
@@ -417,12 +421,14 @@
     if (!image || saving || draft) return;
     finishText();
     selected = undefined;
+    const written = marks;
     saving = true;
     error = "";
     try {
       const png = await new Promise<Blob | null>((done) => result(image!).toBlob(done, "image/png"));
       if (!png) throw "La imagen es demasiado grande para guardarla.";
       message = await invoke<string>("save_edited", await png.arrayBuffer());
+      savedMarks = written;
     } catch (e) {
       error = String(e);
     } finally {
@@ -480,6 +486,22 @@
     }
     e.preventDefault();
   }
+
+  const unsaved = $derived(marks !== savedMarks || !!writing?.mark.text?.trim());
+
+  // Al cerrar la ventana o la app, Rust pregunta si hay algo pendiente.
+  $effect(() => {
+    invoke("editor_unsaved", { unsaved });
+  });
+
+  onMount(() => {
+    const saving = getCurrentWebviewWindow().listen("editor-save", async () => {
+      await save();
+      // Si falló, queda abierta con el error a la vista.
+      if (!unsaved) await invoke("close_editor");
+    });
+    return () => saving.then((stop) => stop());
+  });
 
   onMount(async () => {
     try {
