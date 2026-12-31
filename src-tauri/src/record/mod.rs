@@ -96,6 +96,7 @@ pub struct Recorder {
 }
 
 struct Active {
+    source: Source,
     session: platform::Session,
     path: PathBuf,
     /// Lo grabado hasta la última pausa.
@@ -196,6 +197,7 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
         let _ = fs::remove_file(&path);
     })?;
     *recorder.active.lock().unwrap() = Some(Active {
+        source,
         session,
         path,
         recorded: Duration::ZERO,
@@ -212,6 +214,11 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
 impl Recorder {
     pub fn is_recording(&self) -> bool {
         self.active.lock().unwrap().is_some()
+    }
+
+    /// Lo que se está grabando.
+    pub fn source(&self) -> Option<Source> {
+        self.active.lock().unwrap().as_ref().map(|a| a.source)
     }
 
     pub fn progress(&self) -> Progress {

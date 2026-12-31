@@ -4,7 +4,9 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { onMount, tick } from "svelte";
   import "../app.css";
+  import CameraLook from "$lib/CameraLook.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
+  import { loadLook, saveLook } from "$lib/look";
 
   type Listed = { id: number; title: string; detail: string };
   type Source = Listed & { type: "monitor" | "window"; key: string };
@@ -31,6 +33,7 @@
   let stopping = $state(false);
   let audio = $state({ microphone: true, system: false });
   let camera = $state(false);
+  let look = $state(loadLook());
   let shortcut = $state<{ keys: string; available: boolean }>();
   let pauseButton = $state<HTMLButtonElement>();
   let confirmButton = $state<HTMLButtonElement>();
@@ -177,12 +180,33 @@
   async function toggleCamera() {
     await run(async () => {
       try {
-        await invoke("show_camera", { visible: camera });
+        await invoke("show_camera", { visible: camera, look });
       } finally {
         camera = await invoke<boolean>("camera_visible");
       }
     });
     autoRefresh();
+  }
+
+  let changingLook = false;
+  let changeLookAgain = false;
+
+  /** De a un cambio por vez, y el último gana: dos juntos podrían aplicarse en otro orden. */
+  async function changeLook() {
+    saveLook(look);
+    changeLookAgain = true;
+    if (changingLook) return;
+    changingLook = true;
+    try {
+      while (changeLookAgain) {
+        changeLookAgain = false;
+        await invoke("set_camera_look", { look });
+      }
+    } catch (e) {
+      error = String(e);
+    } finally {
+      changingLook = false;
+    }
   }
 
   // El resultado llega con el evento `recording-finished`.
@@ -328,12 +352,13 @@
             {@render switchFace("camera", "Cámara")}
           </label>
           {#if camera}
+            <CameraLook bind:look onchange={changeLook} />
             <p class="muted help">
               {#if source?.type === "window"}
                 La cámara no sale al grabar una ventana.
               {:else}
-                Arrastrá la burbuja a donde quieras. Si al empezar está afuera de la pantalla o la
-                zona que grabás, se mueve sola adentro. No sale al grabar una ventana.
+                Arrastrala a donde quieras. Si queda afuera de lo que grabás, entra sola al empezar.
+                No sale al grabar una ventana.
               {/if}
             </p>
           {/if}
