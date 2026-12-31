@@ -1,0 +1,22 @@
+# auto-zoom — Acercarse a donde se hace clic
+
+Issue: refactor-ia/boopcap#46. Roadmap: #2. Es un prototipo, solo para Mac: sirve para ver si gusta antes de invertir más.
+
+## Specs
+
+- S1 — "Ver cosas por el estilo como tiene shottr o cap de auto zoom también al hacer click": al terminar una grabación se arma otro video que se acerca a cada clic y después se aleja.
+- S2 — Se prende con un interruptor "Acercar al hacer clic" en Grabar. Arranca apagado y se recuerda. Los atajos para grabar también lo respetan. Al grabar una ventana no actúa y se avisa, igual que la cámara. En Windows no aparece.
+- S3 — La grabación original no se toca nunca. El video nuevo se llama como el original más " zoom" y queda en la misma carpeta. Si no hubo clics no se arma nada.
+- S4 — Un clic en pausa, o fuera de lo que se graba, no cuenta. Los clics seguidos no hacen entrar y salir a cada rato: se queda acercado y se corre. Nunca se ve más allá del borde de la imagen. El acercamiento es suave, no lineal.
+- S5 — El video nuevo conserva el sonido, el tamaño y la duración del original.
+- S6 — Si no se puede armar, se avisa y la grabación original queda bien.
+- S7 — Las posiciones de los clics no se guardan en disco ni salen de la app. Sin permisos nuevos de macOS.
+
+## Tasks
+
+- [ ] T1 — S1 a S7: prototipo
+
+## Log
+
+- L1 — Pedido: "Ver cosas por el estilo como tiene shottr o cap de auto zoom también al hacer click?". Decidido antes con Juan: conservar siempre el original y empezar por un prototipo mínimo.
+- L2 — Cómo: mientras se graba, un hilo mira cada pocos milisegundos si el botón está apretado, sin permisos nuevos. Al terminar, el sistema arma el segundo video con acercamientos por tramos. Límites del prototipo: la burbuja de la cámara es parte de la imagen, así que también se agranda o queda afuera; las ventanas quedan afuera porque se pueden mover mientras se graba.
