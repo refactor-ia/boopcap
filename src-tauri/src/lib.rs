@@ -6,6 +6,7 @@ mod editor;
 mod gallery;
 mod record;
 mod settings;
+mod shortcuts;
 mod zone;
 
 use tauri::WindowEvent;
@@ -15,6 +16,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(settings::Current::default())
+        .manage(shortcuts::Shortcuts::default())
         .manage(capture::Captures::default())
         .manage(capture::LastCapture::default())
         .manage(editor::Editors::default())
@@ -59,7 +61,10 @@ pub fn run() {
             zone::capture_zone,
             zone::zone_image,
             zone::zone_event,
-            background::shortcut_status,
+            background::open_main,
+            shortcuts::shortcuts,
+            shortcuts::listen_shortcuts,
+            shortcuts::set_shortcut,
             record::start_recording,
             record::record_zone,
             record::stop_recording,

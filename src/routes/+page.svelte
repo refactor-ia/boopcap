@@ -6,7 +6,7 @@
   import "../app.css";
   import CameraLook from "$lib/CameraLook.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
-  import { loadLook, saveLook } from "$lib/look";
+  import { loadLook, options, saveLook, type Look } from "$lib/look";
   import Settings from "$lib/Settings.svelte";
 
   type Listed = { id: number; title: string; detail: string };
@@ -240,6 +240,38 @@
     }
   }
 
+  async function loadShortcut() {
+    const all = await invoke<{ id: string; keys: string; available: boolean }[]>("shortcuts");
+    shortcut = all.find(({ id }) => id === "capture_zone");
+  }
+
+  /** Lo que se pidió con un atajo global. La ventana puede estar oculta. */
+  async function runShortcut(action: string, source: ["monitor" | "window", number] | null) {
+    if (action === "camera") {
+      camera = !camera;
+      await toggleCamera();
+    } else if (action === "filter" || action === "shape" || action === "size") {
+      // Un LUT propio entra en la rueda solo si hay uno cargado.
+      const values = Object.keys(options[action]).filter((v) => v !== "custom" || loadLut());
+      const next = values[(values.indexOf(look[action]) + 1) % values.length];
+      look = { ...look, [action]: next } as Look;
+      await changeLook();
+    } else if (action === "microphone" || action === "system") {
+      if (!recording) audio[action] = !audio[action];
+    } else if (action === "record_zone") {
+      await run(() => invoke("record_zone", { audio }));
+      await updateRecorded();
+    } else if (action === "record" && source) {
+      const [type, id] = source;
+      await run(async () => {
+        await invoke("start_recording", { source: { type, id }, audio });
+      });
+      await updateRecorded();
+    }
+    // Con la ventana oculta, un error no lo vería nadie.
+    if (error) await invoke("open_main");
+  }
+
   // El resultado llega con el evento `recording-finished`.
   function stopRecording() {
     stopping = true;
@@ -265,7 +297,7 @@
     const timer = setInterval(() => {
       if (recording) updateRecorded();
     }, 1000);
-    invoke<typeof shortcut>("shortcut_status").then((status) => (shortcut = status));
+    loadShortcut();
     const listeners = [
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
         if (focused) autoRefresh();
@@ -280,6 +312,11 @@
       }),
       listen("camera-closed", () => (camera = false)),
       listen("recording-changed", updateRecorded),
+      listen("shortcuts-changed", loadShortcut),
+      listen<{ action: string; source: ["monitor" | "window", number] | null }>(
+        "shortcut",
+        ({ payload }) => runShortcut(payload.action, payload.source),
+      ),
       listen<{ Ok: string } | { Err: string }>("recording-finished", ({ payload }) => {
         recorded = undefined;
         stopping = false;
@@ -450,7 +487,7 @@
             ZONE,
             "zone",
             "Elegir zona",
-            mode === "capture" && shortcut?.available ? shortcut.keys : "La marcás al empezar",
+            mode === "capture" && shortcut?.available && shortcut.keys ? shortcut.keys : "La marcás al empezar",
           )}
         </div>
         {#if shortcut && !shortcut.available}

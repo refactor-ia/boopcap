@@ -10,7 +10,7 @@ use std::{
 
 use serde::Serialize;
 use tauri::{
-    AppHandle, Manager, State, WebviewWindow, async_runtime::spawn_blocking, ipc::Response,
+    AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime::spawn_blocking, ipc::Response,
 };
 use xcap::{
     Monitor, Window,
@@ -18,7 +18,7 @@ use xcap::{
 };
 
 use crate::{
-    background::show_main,
+    background::{MAIN, show_main},
     record,
     settings::{self, Kind, Subject},
 };
@@ -216,7 +216,85 @@ fn window_image(id: u32) -> Result<(RgbaImage, Subject), String> {
     Ok((image, Subject::window(&window)))
 }
 
-fn monitor_image(id: u32) -> Result<RgbaImage, String> {
+/// Dónde está el mouse, en las unidades que usa `xcap`.
+#[cfg(target_os = "macos")]
+fn mouse(_: &AppHandle) -> Result<(i32, i32), String> {
+    let event = objc2_core_graphics::CGEvent::new(None);
+    let at = objc2_core_graphics::CGEvent::location(event.as_deref());
+    Ok((at.x.floor() as i32, at.y.floor() as i32))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mouse(app: &AppHandle) -> Result<(i32, i32), String> {
+    let at = app.cursor_position().map_err(|e| e.to_string())?;
+    Ok((at.x.floor() as i32, at.y.floor() as i32))
+}
+
+pub fn mouse_monitor(app: &AppHandle) -> Result<Monitor, String> {
+    let (x, y) = mouse(app)?;
+    Monitor::from_point(x, y).map_err(|e| format!("No se encontró la pantalla del mouse: {e}"))
+}
+
+/// La ventana en uso. Si es de Boopcap, la primera que tiene detrás.
+pub fn front_window() -> Result<Window, String> {
+    ensure_permission()?;
+    let windows = Window::all().map_err(|e| format!("No se pudieron listar las ventanas: {e}"))?;
+    let mut others = windows.into_iter().filter(|w| window_source(w).is_some());
+    let first = others.next().ok_or("No hay una ventana para capturar.")?;
+    if first.is_focused().unwrap_or(false) {
+        return Ok(first);
+    }
+    Ok(others
+        .find(|w| w.is_focused().unwrap_or(false))
+        .unwrap_or(first))
+}
+
+pub fn capture_front_window(app: &AppHandle) {
+    from_shortcut(app, false, || {
+        let id = front_window()?.id().map_err(|e| e.to_string())?;
+        window_image(id)
+    });
+}
+
+pub fn capture_mouse_screen(app: &AppHandle) {
+    from_shortcut(app, true, || {
+        let id = mouse_monitor(app)?.id().map_err(|e| e.to_string())?;
+        Ok((monitor_image(id)?, Subject::screen()))
+    });
+}
+
+/// Captura sin traer Boopcap al frente, salvo que haya algo que avisar. Con `hide`, su ventana
+/// principal se corre para no salir en la imagen.
+pub fn from_shortcut(
+    app: &AppHandle,
+    hide: bool,
+    take: impl FnOnce() -> Result<(RgbaImage, Subject), String>,
+) {
+    let captures = app.state::<Captures>();
+    let Some(_turn) = captures.start() else {
+        return;
+    };
+    let main = app
+        .get_webview_window(MAIN)
+        .filter(|main| hide && main.is_visible().unwrap_or(false));
+    let image = ensure_permission().and_then(|()| {
+        if let Some(main) = &main {
+            main.hide().map_err(|e| e.to_string())?;
+            thread::sleep(HIDE_DELAY);
+        }
+        take()
+    });
+    let saved = image.and_then(|(image, subject)| store_capture(app, &image, &subject));
+    let shown = if needs_notice(&saved) {
+        show_main(app)
+    } else {
+        // Vuelve sin sacarle el foco a la app en uso.
+        main.map_or(Ok(()), |main| main.show())
+    };
+    let _ = app.emit_to(MAIN, "zone-result", finish(saved, shown).map(Some));
+}
+
+pub fn monitor_image(id: u32) -> Result<RgbaImage, String> {
     Monitor::all()
         .map_err(|e| e.to_string())?
         .into_iter()
