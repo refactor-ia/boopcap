@@ -2,7 +2,11 @@
 
 use std::{
     collections::HashSet,
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
@@ -155,9 +159,13 @@ pub struct Item {
     available: bool,
 }
 
-/// Los que el sistema no dejó usar.
 #[derive(Default)]
-pub struct Shortcuts(Mutex<HashSet<&'static str>>);
+pub struct Shortcuts {
+    /// Los que el sistema no dejó usar.
+    failed: Mutex<HashSet<&'static str>>,
+    /// Se está eligiendo una combinación: apretar una ya usada no tiene que dispararla.
+    choosing: AtomicBool,
+}
 
 fn usual(action: &Action) -> String {
     usual_in(action.keys, cfg!(target_os = "macos"))
@@ -177,9 +185,13 @@ fn keys_of(app: &AppHandle, action: &Action) -> String {
     settings::shortcut(app, action.id).unwrap_or_else(|| usual(action))
 }
 
-/// Detener y pausar solo ocupan sus teclas mientras se graba.
+/// Detener y pausar solo ocupan sus teclas mientras se graba, y ahí no se apagan nunca.
 fn wanted(app: &AppHandle, action: &Action) -> bool {
-    ![STOP, PAUSE].contains(&action.id) || app.state::<Recorder>().is_recording()
+    if [STOP, PAUSE].contains(&action.id) {
+        app.state::<Recorder>().is_recording()
+    } else {
+        !app.state::<Shortcuts>().choosing.load(Ordering::Relaxed)
+    }
 }
 
 /// Deja registrados los que corresponden ahora y espera a que termine. No va en el hilo principal.
@@ -199,7 +211,7 @@ fn sync(app: &AppHandle) {
 /// dos podrían quedar esperándose.
 pub fn apply(app: &AppHandle) {
     let state = app.state::<Shortcuts>();
-    let mut failed = state.0.lock().unwrap();
+    let mut failed = state.failed.lock().unwrap();
     for action in ACTIONS {
         let keys = keys_of(app, action);
         if keys.is_empty() {
@@ -233,7 +245,7 @@ fn register(app: &AppHandle, action: &'static Action, keys: &str) -> Result<(), 
 
 #[tauri::command(async)]
 pub fn shortcuts(app: AppHandle, state: State<Shortcuts>) -> Vec<Item> {
-    let failed = state.0.lock().unwrap();
+    let failed = state.failed.lock().unwrap();
     ACTIONS
         .iter()
         .map(|action| Item {
@@ -247,12 +259,9 @@ pub fn shortcuts(app: AppHandle, state: State<Shortcuts>) -> Vec<Item> {
 
 /// Mientras se elige una combinación, apretarla no tiene que hacer nada.
 #[tauri::command(async)]
-pub fn listen_shortcuts(app: AppHandle, active: bool) {
-    if active {
-        sync(&app);
-    } else {
-        let _ = app.global_shortcut().unregister_all();
-    }
+pub fn listen_shortcuts(app: AppHandle, state: State<Shortcuts>, active: bool) {
+    state.choosing.store(!active, Ordering::Relaxed);
+    sync(&app);
 }
 
 /// Con `keys` vacío lo desactiva; sin `keys`, vuelve al de siempre.
@@ -262,6 +271,7 @@ pub fn set_shortcut(app: AppHandle, id: String, keys: Option<String>) -> Result<
         .iter()
         .find(|action| action.id == id)
         .ok_or("Esa acción no existe.")?;
+    let before = keys_of(&app, action);
     let next = keys.clone().unwrap_or_else(|| usual(action));
     if !next.is_empty() {
         let parsed = parse(&next)?;
@@ -277,7 +287,7 @@ pub fn set_shortcut(app: AppHandle, id: String, keys: Option<String>) -> Result<
             .map_err(|_| "Esa combinación no está disponible: puede que la use otra app.")?;
         let _ = app.global_shortcut().unregister(parsed);
     }
-    let _ = app.global_shortcut().unregister_all();
+    let _ = app.global_shortcut().unregister(before.as_str());
     let saved = settings::set_shortcut(&app, action.id, keys);
     sync(&app);
     let _ = app.emit_to(MAIN, "shortcuts-changed", ());
@@ -329,7 +339,7 @@ fn record_source(app: &AppHandle, kind: &'static str, id: Result<u32, String>) {
 /// Un error sin ventana a la vista no lo vería nadie.
 fn report(app: &AppHandle, result: Result<(), String>) {
     if let Err(e) = result {
-        let _ = background::show_main(app);
+        background::open_after_capture(app);
         let _ = app.emit_to(MAIN, "zone-result", Err::<Option<String>, _>(e));
     }
 }

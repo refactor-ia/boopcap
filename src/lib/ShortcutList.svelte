@@ -85,7 +85,7 @@
         onblur={finish}
         tabindex="0"
       >
-        {choosing === id ? "Apretá las teclas…" : keys ? show(keys) : "Sin atajo"}
+        <span aria-live="polite">{choosing === id ? "Apretá las teclas…" : keys ? show(keys) : "Sin atajo"}</span>
       </button>
       <button
         class="small"

@@ -266,7 +266,11 @@
       look = { ...look, [action]: next } as Look;
       await changeLook();
     } else if (action === "microphone" || action === "system") {
-      if (!recording) audio[action] = !audio[action];
+      // Vale también mientras se graba o se guarda: es para la próxima.
+      audio[action] = !audio[action];
+    } else if (busy) {
+      // Dos pulsaciones seguidas no son dos grabaciones.
+      return;
     } else if (action === "record_zone") {
       await run(() => invoke("record_zone", { audio }));
       await updateRecorded();
@@ -327,7 +331,8 @@
         ({ payload }) => runShortcut(payload.action, payload.source),
       ),
       listen<{ Ok: string } | { Err: string }>("recording-finished", ({ payload }) => {
-        recorded = undefined;
+        // Con un atajo pudo empezar otra mientras esta se guardaba.
+        updateRecorded();
         stopping = false;
         message = "Ok" in payload ? payload.Ok : "";
         captured = false;
