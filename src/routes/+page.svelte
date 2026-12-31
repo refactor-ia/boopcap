@@ -60,11 +60,12 @@
   const source = $derived([...monitors, ...windows].find(({ key }) => key === picked));
   const target = $derived(picked === ZONE ? "zona" : source && names[source.type]);
 
-  // Lo elegido figura siempre: si no está conectado, no se elige otro por la persona.
+  // Lo elegido figura siempre: si no está conectado, no se elige otro por la persona. El aviso va
+  // adelante porque un nombre largo se corta.
   const microphoneChoices = $derived.by(() => {
     const chosen = audio.device;
     if (!chosen || microphones?.some(({ id }) => id === chosen.id)) return microphones ?? [];
-    const name = microphones ? `${chosen.name} (no conectado)` : chosen.name;
+    const name = microphones ? `No conectado: ${chosen.name}` : chosen.name;
     return [...(microphones ?? []), { id: chosen.id, name }];
   });
   const microphoneName = $derived(
