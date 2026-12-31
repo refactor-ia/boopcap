@@ -225,6 +225,12 @@ impl Recorder {
         self.active.lock().unwrap().is_some()
     }
 
+    /// El video que se está grabando: todavía no se puede reproducir.
+    pub fn path(&self) -> Option<PathBuf> {
+        let active = self.active.lock().unwrap();
+        active.as_ref().map(|active| active.path.clone())
+    }
+
     /// Lo que se está grabando.
     pub fn source(&self) -> Option<Source> {
         self.active.lock().unwrap().as_ref().map(|a| a.source)

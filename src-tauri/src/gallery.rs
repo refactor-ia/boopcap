@@ -19,6 +19,7 @@ use xcap::image;
 use crate::{
     capture::thumbnail_png,
     editor,
+    record::Recorder,
     settings::{self, Kind},
 };
 
@@ -58,7 +59,7 @@ fn show(app: &AppHandle) -> tauri::Result<()> {
 #[tauri::command(async)]
 pub fn gallery_items(app: AppHandle, kind: Kind) -> Result<Vec<Item>, String> {
     let dir = settings::folder(&app, kind)?;
-    let mut items = match list(&dir, kind) {
+    let mut items = match list(&dir, kind, app.state::<Recorder>().path()) {
         // La carpeta de siempre se crea con la primera captura.
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         found => found.map_err(|e| format!("No se pudo leer {}: {e}", dir.display()))?,
@@ -88,11 +89,11 @@ fn is_kind(path: &Path, kind: Kind) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(extension(kind)))
 }
 
-/// De la más nueva a la más vieja.
-fn list(dir: &Path, kind: Kind) -> io::Result<Vec<Item>> {
+/// De la más nueva a la más vieja, sin la que se está grabando.
+fn list(dir: &Path, kind: Kind, recording: Option<PathBuf>) -> io::Result<Vec<Item>> {
     let mut items: Vec<Item> = fs::read_dir(dir)?
         .flatten()
-        .filter(|entry| is_kind(&entry.path(), kind))
+        .filter(|entry| is_kind(&entry.path(), kind) && recording.as_ref() != Some(&entry.path()))
         .filter_map(|entry| {
             let data = entry.metadata().ok()?;
             // Vacío está el video que recién empieza a grabarse.
@@ -189,11 +190,15 @@ mod tests {
         fs::write(dir.join("vacio.mp4"), "").unwrap();
         fs::create_dir(dir.join("carpeta.mp4")).unwrap();
         let names = |kind| -> Vec<String> {
-            let items = list(&dir, kind).unwrap();
+            let items = list(&dir, kind, None).unwrap();
             items.into_iter().map(|item| item.name).collect()
         };
         assert_eq!(names(Kind::Video), ["b.MP4", "c.mp4", "a.mp4"]);
         assert_eq!(names(Kind::Image), ["d.png"]);
+        let recording = Some(dir.join("c.mp4"));
+        let finished = list(&dir, Kind::Video, recording).unwrap();
+        assert_eq!(finished.len(), 2);
+        assert!(finished.iter().all(|item| item.name != "c.mp4"));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -226,7 +231,7 @@ mod tests {
         {
             std::os::unix::fs::symlink(&outside, inner.join("enlace.png")).unwrap();
             assert!(find(&inner, Kind::Image, "enlace.png").is_err());
-            assert_eq!(list(&inner, Kind::Image).unwrap().len(), 1);
+            assert_eq!(list(&inner, Kind::Image, None).unwrap().len(), 1);
         }
         fs::remove_dir_all(dir).unwrap();
     }
