@@ -4,10 +4,56 @@
   import { onMount } from "svelte";
   import "../../tokens.css";
   import { colors, type Look } from "$lib/look";
+  import { createFilter, presetLut, unpackLut, type Lut } from "$lib/lut";
 
   let video: HTMLVideoElement;
   let error = $state("");
   let look = $state<Look>();
+  let canvas: HTMLCanvasElement;
+  let filter: ReturnType<typeof createFilter> | undefined;
+  let filtered = $state(false);
+
+  /** Con un filtro, el video queda abajo y se ve el lienzo. Sin filtro, no se dibuja nada. */
+  async function applyFilter(name: Look["filter"]) {
+    let lut: Lut | undefined;
+    if (name === "custom") {
+      const packed = new Uint8Array(await invoke<ArrayBuffer>("camera_lut"));
+      if (packed.length) lut = unpackLut(packed);
+    } else lut = presetLut(name);
+    // Mientras se pedía pudo cambiar de nuevo.
+    if (look?.filter !== name) return;
+    try {
+      if (lut) (filter ??= createFilter(canvas)).use(lut);
+      filtered = !!lut;
+    } catch (e) {
+      // Sin placa de video compatible, se ve la cámara sin filtro.
+      console.error(e);
+      filtered = false;
+    }
+  }
+
+  /** El sistema puede reiniciar la placa de video: hasta que vuelva, se ve la cámara sin filtro. */
+  function loseFilter(e: Event) {
+    // Sin esto, el navegador no avisa cuando vuelve.
+    e.preventDefault();
+    filter = undefined;
+    filtered = false;
+  }
+
+  $effect(() => {
+    if (look) applyFilter(look.filter);
+  });
+
+  $effect(() => {
+    if (!filtered) return;
+    let frame = 0;
+    // Una vez por cuadro de la cámara, no por cada refresco de la pantalla.
+    (function draw() {
+      filter?.draw(video);
+      frame = video.requestVideoFrameCallback(draw);
+    })();
+    return () => video.cancelVideoFrameCallback(frame);
+  });
 
   const reasons: Record<string, string> = {
     NotFoundError: "No se encontró ninguna cámara.",
@@ -43,6 +89,9 @@
     });
     listening.then(async () => (look ??= (await invoke<Look | null>("camera_look")) ?? undefined));
 
+    canvas.addEventListener("webglcontextlost", loseFilter);
+    canvas.addEventListener("webglcontextrestored", () => look && applyFilter(look.filter));
+
     start();
     return () => {
       listening.then((unlisten) => unlisten());
@@ -61,6 +110,7 @@
   <div class="picture">
     <!-- svelte-ignore a11y_media_has_caption: es la cámara en vivo, sin sonido -->
     <video bind:this={video} muted playsinline hidden={!!error}></video>
+    <canvas bind:this={canvas} hidden={!filtered || !!error}></canvas>
     {#if error}<p role="alert">{error}</p>{/if}
   </div>
 </main>
@@ -119,7 +169,13 @@
     border-radius: inherit;
   }
 
-  video {
+  canvas {
+    position: absolute;
+    inset: 0;
+  }
+
+  video,
+  canvas {
     width: 100%;
     height: 100%;
     object-fit: cover;
