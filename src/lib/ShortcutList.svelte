@@ -26,8 +26,10 @@
     await load();
   }
 
-  function choose(id: string) {
+  function choose(id: string, button: HTMLButtonElement) {
     choosing = id;
+    // En Mac, un clic no le da el foco a un botón, y sin foco no llegan las teclas.
+    button.focus();
     failed = undefined;
     // Si no, apretar una combinación ya usada la dispararía.
     invoke("listen_shortcuts", { active: false });
@@ -78,7 +80,7 @@
       <button
         class={["keys", { choosing: choosing === id }]}
         aria-describedby="shortcut-{id}"
-        onclick={() => choose(id)}
+        onclick={(e) => choose(id, e.currentTarget)}
         onkeydown={press}
         onblur={finish}
         tabindex="0"

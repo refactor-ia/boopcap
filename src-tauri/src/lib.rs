@@ -24,6 +24,7 @@ pub fn run() {
         .manage(record::Recorder::default())
         .manage(bar::Bar::default())
         .manage(camera::CurrentLook::default())
+        .manage(camera::CurrentLut::default())
         .setup(background::setup)
         .on_window_event(|window, event| {
             // Cerrar la ventana principal no cierra la app: sigue en la barra.
@@ -58,6 +59,8 @@ pub fn run() {
             camera::show_camera,
             camera::camera_look,
             camera::set_camera_look,
+            camera::set_camera_lut,
+            camera::camera_lut,
             zone::capture_zone,
             zone::zone_image,
             zone::zone_event,
