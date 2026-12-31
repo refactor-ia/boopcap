@@ -23,3 +23,4 @@ Issue: refactor-ia/boopcap#36. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - L5 — Juan probó la galería con el arreglo, en la app de `dc5ea79`: "galería ok anduvo perfecta."
 - L6 — Segunda pasada adversaria: un enlace puesto de antemano ya no deja leer afuera. Queda el caso de un archivo cambiado por un enlace en el instante de abrirlo. Juan eligió "Aceptar y dejarlo escrito".
 - L7 — Avisos de la revisión nativa del PR 37, corregidos aparte: la grabación en curso no aparece en la lista, un error con un video abierto se ve sobre el video, y al cerrarlo la lista se actualiza.
+- L8 — Revisión de esos avisos con `nan/glm5.4`, sin BLOCKING. Límite aceptado: al empezar o al detener, durante un instante la grabación puede verse en la lista sin estar terminada. Evitarlo como se propuso frenaría la app mientras se cierra el video.
