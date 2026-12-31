@@ -16,6 +16,7 @@ Issue: refactor-ia/boopcap#52. Roadmap: #2.
 - [ ] T1 — S3: avisar antes de cerrar el editor
 - [ ] T2 — S4: README
 - [ ] T3 — S1, S2, S5, S6: compilar, firmar, aprobar, probar y publicar
+- [x] T4 — S2: ventana del instalador, diseño `design/instalador/05-barba.html`
 
 ## Log
 
@@ -28,3 +29,6 @@ Issue: refactor-ia/boopcap#52. Roadmap: #2.
 - L7 — Se publica en GitHub. Sin tiendas: "creo que no lo voy a publicar en tiendas". Se usa el perfil de Apple que Juan ya tenía en su llavero.
 - L8 — Pedido: "tenemos forma de embellecer esto?", por la ventana del instalador. Ahora tiene fondo, íconos grandes en su lugar y la indicación de arrastrar. La app es la misma.
 - L9 — Pedidos: "tiene que ser algo puaaaaaaa novedoso" y "con el theme de refactoria? algo de branding no viene mal?". Dirección armada: la carpeta Aplicaciones es la nariz de una cara hecha con la barba de puntos de RefactorIA y, de ojos, el símbolo de Boopcap. "Hacele boop."
+- L10 — Diseño elegido por Juan: `design/instalador/05-barba.html`, "La barba de RefactorIA". Los otros cinco de `design/instalador/` quedan como alternativas. "boop" y "IA" usan el violeta de la marca. Única excepción a los colores del sistema: `#8650ff` detrás de los nombres de los íconos, porque macOS los escribe en blanco o en negro según el modo, y ahí los dos se leen igual (4,6:1).
+- L11 — Juan, con el instalador abierto y la ventana estirada: "eso blanco me quema los ojos". macOS pinta de blanco lo que el fondo no cubre. El fondo pasa de 720 × 460 a 3840 × 2560, con la barba entera, y las pastillas se corren 4 puntos y se ensanchan para "Boopcap.app".
+- L12 — Juan, con el instalador de fondo grande: "ahora si".
