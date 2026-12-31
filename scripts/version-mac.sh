@@ -1,7 +1,8 @@
 #!/bin/bash
 # Arma el instalador de Mac: Apple Silicon e Intel, firmado y, si hay credencial, aprobado por Apple.
-#   APPLE_SIGNING_IDENTITY="Developer ID Application: …" scripts/version-mac.sh <carpeta de salida>
-# La credencial se guarda una vez: xcrun notarytool store-credentials boopcap --apple-id … --team-id …
+#   APPLE_SIGNING_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=<perfil> \
+#     scripts/version-mac.sh <carpeta de salida>
+# El perfil se guarda una vez en el llavero, con `xcrun notarytool store-credentials`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${APPLE_SIGNING_IDENTITY:?Falta la identidad para firmar}"
@@ -24,12 +25,12 @@ rm -f "$dmg"
 hdiutil create -quiet -volname "Boopcap $version" -srcfolder "$stage" -format UDZO "$dmg"
 codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
 
-if xcrun notarytool history --keychain-profile boopcap >/dev/null 2>&1; then
-  xcrun notarytool submit "$dmg" --keychain-profile boopcap --wait
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
   xcrun stapler staple "$dmg"
   spctl --assess --type open --context context:primary-signature --verbose "$dmg"
 else
-  echo "Sin credencial de Apple: el instalador queda firmado pero sin aprobar" >&2
+  echo "Sin NOTARY_PROFILE: el instalador queda firmado pero sin aprobar" >&2
 fi
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" | tee "$(basename "$dmg").sha256")
 echo "Hecho desde $(git rev-parse HEAD)"
