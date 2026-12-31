@@ -229,7 +229,7 @@
   }
 
   async function save() {
-    if (!canvas) return;
+    if (!image || saving) return;
     finishText();
     selected = undefined;
     saving = true;
@@ -245,6 +245,32 @@
     }
   }
 
+  function shortcut(e: KeyboardEvent) {
+    const letter = e.key.toLowerCase();
+    const command = e.metaKey || e.ctrlKey;
+    // Mientras se escribe, deshacer, copiar y borrar son los del texto.
+    if (writing) {
+      if (letter === "escape") finishText();
+      else if (command && letter === "s") save();
+      else return;
+    } else if (command && letter === "z") {
+      if (e.shiftKey) redo();
+      else undo();
+    } else if (command && (letter === "s" || letter === "c")) {
+      // Un aviso seleccionado se copia como cualquier texto.
+      if (letter === "c" && getSelection()?.toString()) return;
+      save();
+    } else if (letter === "delete" || letter === "backspace") {
+      remove();
+    } else if (letter === "escape") {
+      cancelDrag();
+      selected = undefined;
+    } else {
+      return;
+    }
+    e.preventDefault();
+  }
+
   onMount(async () => {
     try {
       const png = await invoke<ArrayBuffer>("editor_image");
@@ -256,6 +282,8 @@
     }
   });
 </script>
+
+<svelte:window onkeydown={shortcut} />
 
 {#snippet toolOption(value: typeof tool, label: string)}
   <label title={label}>
