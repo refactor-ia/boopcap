@@ -49,6 +49,21 @@
   let saving = $state(false);
 
   let tool = $state<"select" | Shape>("arrow");
+  const toolKeys: Record<string, typeof tool> = {
+    v: "select",
+    f: "arrow",
+    l: "line",
+    r: "rect",
+    e: "ellipse",
+    b: "block",
+    h: "highlight",
+    d: "pen",
+    t: "text",
+    x: "blur",
+  };
+  const keyOf = (value: typeof tool) =>
+    Object.keys(toolKeys).find((key) => toolKeys[key] === value)!.toUpperCase();
+
   let ink = $state("#ff4d6d");
   let marker = $state("#ffe14d");
   let weight = $state(2);
@@ -68,6 +83,7 @@
   let cursor = $state<string>();
   // Lo que dejó la última flecha del teclado: varias seguidas son un solo paso para deshacer.
   let nudged: Mark | undefined;
+  let nudgedBy: typeof nudge | undefined;
   // El dedo o el mouse que empezó: los demás no mueven ni terminan el trazo.
   let pointer: number | undefined;
   let past = $state.raw<Mark[][]>([]);
@@ -189,13 +205,48 @@
   /** Ajuste fino, en píxeles de la captura. */
   function nudge(dx: number, dy: number) {
     if (selected === undefined || draft) return;
-    const mark = move(marks[selected], dx, dy);
-    if (marks[selected] === nudged) {
+    settle(move(marks[selected], dx, dy), nudge);
+  }
+
+  /** Varias teclas seguidas del mismo ajuste, sobre la misma marca, se deshacen juntas. */
+  function settle(mark: Mark, by: typeof nudge) {
+    if (selected === undefined) return;
+    if (marks[selected] === nudged && nudgedBy === by) {
       marks = replace(selected, mark);
       future = [];
       message = "";
     } else change(replace(selected, mark));
     nudged = mark;
+    nudgedBy = by;
+  }
+
+  /** Como tirar de la esquina de abajo a la derecha, o de la punta en una línea. */
+  function grow(dx: number, dy: number) {
+    if (selected === undefined || draft) return;
+    const all = handlesOf(marks[selected], 0);
+    const corner = all.find(({ side, end }) => end === 1 || (side.x === 1 && side.y === 1));
+    if (!corner) return;
+    const to = { x: corner.x + dx, y: corner.y + dy };
+    if (corner.end === undefined) {
+      // Que achicar no la haga desaparecer ni la dé vuelta.
+      const start = all.find(({ side }) => side.x === -1 && side.y === -1)!;
+      if (dx < 0) to.x = Math.max(to.x, Math.min(corner.x, start.x + 8 * unit));
+      if (dy < 0) to.y = Math.max(to.y, Math.min(corner.y, start.y + 8 * unit));
+    }
+    settle(stretch(marks[selected], corner, to), grow);
+  }
+
+  /** Pasa a la marca siguiente o anterior. Devuelve si había otra. */
+  function step(by: number) {
+    const next = (selected ?? (by > 0 ? -1 : marks.length)) + by;
+    if (next < 0 || next >= marks.length) return false;
+    selected = next;
+    return true;
+  }
+
+  function useTool(next: typeof tool) {
+    tool = next;
+    if (next !== "select") selected = undefined;
   }
 
   function press(e: PointerEvent) {
@@ -278,6 +329,7 @@
   }
 
   function cancelDrag() {
+    filling = undefined;
     draft = undefined;
     grabbed = undefined;
     handle = undefined;
@@ -395,14 +447,31 @@
     } else if (letter.startsWith("arrow") && selected !== undefined) {
       // En un control, las flechas son del control.
       if (e.target instanceof HTMLInputElement) return;
-      const step = e.shiftKey ? 10 : 1;
-      if (letter === "arrowleft") nudge(-step, 0);
-      else if (letter === "arrowright") nudge(step, 0);
-      else if (letter === "arrowup") nudge(0, -step);
-      else nudge(0, step);
+      const change = e.altKey ? grow : nudge;
+      const by = e.shiftKey ? 10 : 1;
+      if (letter === "arrowleft") change(-by, 0);
+      else if (letter === "arrowright") change(by, 0);
+      else if (letter === "arrowup") change(0, -by);
+      else change(0, by);
     } else if (letter === "escape") {
       cancelDrag();
       selected = undefined;
+    } else if (command || e.altKey || draft) {
+      // A mitad de un arrastre, el cambio se perdería al soltar.
+      return;
+    } else if (letter === "tab") {
+      // Recorre las marcas con el foco en ellas o después de elegir una con el mouse. Tras la
+      // última, sigue de largo como siempre.
+      const focused = document.activeElement;
+      const here = focused === layer || (focused === document.body && selected !== undefined);
+      if (tool !== "select" || !here || !step(e.shiftKey ? -1 : 1)) return;
+    } else if (Object.hasOwn(toolKeys, letter)) {
+      useTool(toolKeys[letter]);
+    } else if (letter >= "1" && letter <= "5" && shape !== "block") {
+      restyle({ weight: Number(letter) - 1 });
+    } else if (letter === "c" && shape !== "blur") {
+      const all = Object.keys(colors);
+      restyle({ color: all[(all.indexOf(color) + 1) % all.length] });
     } else {
       return;
     }
@@ -424,7 +493,7 @@
 <svelte:window onkeydown={shortcut} />
 
 {#snippet toolOption(value: typeof tool, label: string)}
-  <label title={label}>
+  <label title="{label} ({keyOf(value)})">
     <input
       type="radio"
       name="tool"
@@ -520,6 +589,7 @@
             step="5"
             value={shownFill}
             oninput={(e) => (filling = Number(e.currentTarget.value))}
+            onblur={() => (filling = undefined)}
             onchange={(e) => {
               filling = undefined;
               restyle({ fill: Number(e.currentTarget.value) });
@@ -542,7 +612,10 @@
           class={["layer", tool]}
           style:cursor
           bind:this={layer}
-          aria-label="Anotaciones"
+          tabindex="0"
+          aria-label={selected === undefined
+            ? `Anotaciones: ${marks.length}`
+            : `Anotación ${selected + 1} de ${marks.length}`}
           onpointerdown={press}
           onpointermove={drag}
           onpointerup={release}

@@ -93,6 +93,30 @@
     player.showModal();
   }
 
+  /** Las flechas recorren la grilla; Enter y Espacio abren, como en cualquier botón. */
+  function browse(e: KeyboardEvent) {
+    const steps: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    };
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (playing || !Object.hasOwn(steps, e.code) || e.target instanceof HTMLInputElement) return;
+    const cards = [...document.querySelectorAll<HTMLElement>("button.open")];
+    if (cards.length === 0) return;
+    const at = cards.indexOf(document.activeElement as HTMLElement);
+    const top = cards[0].getBoundingClientRect().top;
+    const columns = cards.filter((card) => card.getBoundingClientRect().top === top).length;
+    const [x, y] = steps[e.code];
+    let next = at < 0 ? 0 : at + x + y * columns;
+    // La última fila puede estar incompleta.
+    const rowOf = (index: number) => Math.floor(index / columns);
+    if (y > 0 && next >= cards.length && rowOf(at) < rowOf(cards.length - 1)) next = cards.length - 1;
+    cards[next]?.focus();
+    e.preventDefault();
+  }
+
   const reveal = ({ kind, name }: Item) =>
     attempt(() => invoke("reveal_from_gallery", { kind, name }));
 
@@ -107,7 +131,7 @@
 </script>
 
 <!-- Al volver a la ventana puede haber algo nuevo. -->
-<svelte:window onfocus={() => !playing && load()} />
+<svelte:window onfocus={() => !playing && load()} onkeydown={browse} />
 
 <main>
   <header>
@@ -189,10 +213,11 @@
     <div role="alert">
       {#if unplayable}<p class="error">No se pudo reproducir este video. Probá abrirlo desde su carpeta.</p>{/if}
     </div>
-    <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay: todavía no se transcribe, y la persona acaba de pedir verlo -->
+    <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay, a11y_autofocus: todavía no se transcribe, y la persona acaba de pedir verlo -->
     <video
       src={convertFileSrc(playing.path)}
       controls
+      autofocus
       autoplay
       onerror={() => (unplayable = true)}
     ></video>
