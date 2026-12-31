@@ -11,7 +11,7 @@
   src: url("/fonts/inter-medium.woff2") format("woff2");
 }
 
-/* Valores de design/system.md, tema oscuro. */
+/* Colores del sistema de diseño de RefactorIA, tema oscuro. */
 :root {
   --background: #0b0714;
   --background-2: #17102a;

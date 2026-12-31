@@ -22,6 +22,8 @@
   let picked = $state<string>();
   let message = $state("");
   let error = $state("");
+  // Aparte, para que un fallo al renovar la lista no tape el resultado de una grabación.
+  let listError = $state("");
   let busy = $state(false);
   // Segundos grabados, o `undefined` si no se está grabando.
   let recorded = $state<number>();
@@ -39,16 +41,20 @@
   const target = $derived(picked === ZONE ? "zona" : source && names[source.type]);
 
   /** Solo recupera el foco cuando el elemento que lo tenía se deshabilitó o desapareció. */
-  async function keepFocus(element: HTMLElement | null | undefined) {
+  async function keepFocus(target: () => HTMLElement | null | undefined) {
     await tick();
     const active = document.activeElement;
     if (active && active !== document.body && !active.matches(":disabled")) return;
     if (!document.hasFocus()) return;
-    element?.focus();
+    target()?.focus();
   }
 
+  // Solo al empezar o terminar: al abrir, Enter no tiene que ponerse a grabar.
+  let wasRecording = false;
   $effect(() => {
-    keepFocus(recording ? pauseButton : confirmButton);
+    if (recording === wasRecording) return;
+    wasRecording = recording;
+    keepFocus(() => (recording ? pauseButton : confirmButton));
   });
 
   async function run(action: () => Promise<void>) {
@@ -62,12 +68,14 @@
       error = String(e);
     } finally {
       busy = false;
-      keepFocus(focused);
+      keepFocus(() => focused);
     }
   }
 
   let refreshing = false;
   let refreshAgain = false;
+  // Cuándo terminó la última tanda completa. Una cortada no cuenta: hay que retomarla.
+  let refreshedAt = 0;
   // Pedidos sin respuesta: no se repiten, para no acumularlos sobre una ventana colgada.
   const waiting = new Set<string>();
 
@@ -89,23 +97,24 @@
         windows = sources.windows.map(typed("window"));
         picked ??= monitors[0]?.key;
         listed = true;
-        lastRefresh = Date.now();
-        await refreshThumbnails([...monitors, ...windows]);
+        listError = "";
+        if (await refreshThumbnails([...monitors, ...windows])) refreshedAt = Date.now();
       }
     } catch (e) {
       listed = false;
-      if (!error) error = String(e);
+      listError = String(e);
     } finally {
       refreshing = false;
     }
   }
 
+  /** Devuelve si llegó hasta el final. */
   async function refreshThumbnails(sources: Source[]) {
     for (const key of Object.keys(thumbnails)) {
       if (!sources.some((source) => source.key === key)) setThumbnail(key);
     }
     for (const { type, id, key } of sources) {
-      if (refreshAgain || busy || recording) return;
+      if (refreshAgain || busy || recording) return false;
       if (waiting.has(key)) continue;
       waiting.add(key);
       const image = invoke<ArrayBuffer>("thumbnail", { source: { type, id } }).finally(() =>
@@ -120,6 +129,7 @@
         setThumbnail(key);
       }
     }
+    return true;
   }
 
   function setThumbnail(key: string, url?: string) {
@@ -132,11 +142,8 @@
    * Renovación sin que nadie la pida. Si la última lista falló no insiste: sin permiso, el pedido
    * del sistema le saca el foco a la ventana y volvería a aparecer cada vez que lo recupera.
    */
-  let lastRefresh = 0;
   function autoRefresh() {
-    if (!listed || busy || recording) return;
-    if (Date.now() - lastRefresh < 2000) return;
-    lastRefresh = Date.now();
+    if (!listed || busy || recording || Date.now() - refreshedAt < 2000) return;
     refresh();
   }
 
@@ -164,16 +171,19 @@
       });
       await updateRecorded();
     }
+    autoRefresh();
   }
 
-  const toggleCamera = () =>
-    run(async () => {
+  async function toggleCamera() {
+    await run(async () => {
       try {
         await invoke("show_camera", { visible: camera });
       } finally {
         camera = await invoke<boolean>("camera_visible");
       }
     });
+    autoRefresh();
+  }
 
   // El resultado llega con el evento `recording-finished`.
   function stopRecording() {
@@ -280,7 +290,10 @@
         </div>
       </section>
     {/if}
-    <div role="alert">{#if error}<p class="notice error">{error}</p>{/if}</div>
+    <div role="alert">
+      {#if error}<p class="notice error">{error}</p>{/if}
+      {#if listError}<p class="notice error">{listError}</p>{/if}
+    </div>
     <div role="status">{#if message}<p class="notice">{message}</p>{/if}</div>
   </div>
 
