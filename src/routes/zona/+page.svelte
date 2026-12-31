@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import "../../tokens.css";
 
   type Point = { x: number; y: number };
 
@@ -84,6 +85,7 @@
     ></div>
   {:else}
     <div class="dim"></div>
+    <p>Arrastrá para elegir la zona. Con Esc cancelás.</p>
   {/if}
 </div>
 
@@ -110,10 +112,28 @@
     background: rgb(0 0 0 / 50%);
   }
 
-  /* La sombra oscurece todo lo que queda fuera de la selección. */
+  /* La línea oscura separa el borde de un fondo claro; la otra sombra oscurece lo que queda afuera. */
   .selection {
     position: absolute;
-    outline: 1px solid white;
-    box-shadow: 0 0 0 200vmax rgb(0 0 0 / 50%);
+    outline: 2px solid var(--video-accent);
+    box-shadow:
+      0 0 0 4px var(--background),
+      0 0 0 200vmax rgb(0 0 0 / 50%);
+  }
+
+  /* No está en la captura: la imagen se tomó antes de mostrar esta capa. */
+  p {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    margin: 0;
+    padding: 12px 16px;
+    transform: translate(-50%, -50%);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-main);
+    background: var(--background);
+    color: var(--text);
+    font: 500 16px/1.4 var(--font-primary);
+    text-align: center;
   }
 </style>

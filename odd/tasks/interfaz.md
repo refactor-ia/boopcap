@@ -15,9 +15,9 @@ Issue: refactor-ia/boopcap#22. Roadmap: #2. Diseño elegido: `design/interfaz-bo
 
 ## Tasks
 
-- [ ] T1 — S1, S2, S3, S7: ventana principal con miniaturas
-- [ ] T2 — S4, S5, S7: barra mientras se graba
-- [ ] T3 — S6: ícono, cámara y elección de zona
+- [x] T1 — S1, S2, S3, S7: ventana principal con miniaturas (PR 23)
+- [x] T2 — S4, S5, S7: barra mientras se graba (PR 24)
+- [x] T3 — S6: ícono, cámara y elección de zona (PR 25)
 
 Un PR por tarea.
 
@@ -31,3 +31,5 @@ Un PR por tarea.
 - L6 — Loop pedido por Juan: "podes encargarte en serio y meterte en un loop como el que hicimos ayer?". Las tres tareas se preparan enteras, con CI y revisión, sin abrir la app ni mergear. La prueba en la app real y el merge esperan su OK.
 - L7 — Revisión de T1. Una tanda de miniaturas cortada se retoma, el fallo al renovar la lista va en un aviso aparte y al abrir no se enfoca el botón principal, para que Enter no se ponga a grabar. Límite aceptado: volver a la ventana antes de 2 s no renueva la lista.
 - L8 — T2. `bar::sync` lee el estado de la grabación y ajusta las ventanas de a una llamada por vez: si una grabación termina mientras la barra se abre, la última llamada la cierra. Al salir de la app no se tocan ventanas. Cerrar la barra con el teclado muestra la ventana principal. Si la grabación termina durante una elección de zona, la ventana con el resultado aparece cuando la elección termina. Si quien empezó tenía el foco en la ventana, pasa a la barra. En Windows, si se abre la ventana principal mientras se graba, sale en el video: límite ya aceptado en Grabación.
+- L9 — T3. El ícono une las esquinas de una captura con el punto de grabar; se genera con `pnpm tauri icon src-tauri/icons/icon.svg`. Los colores y las fuentes pasan a `src/tokens.css`, sin fondo, porque la barra, la cámara y la zona son transparentes. Se suma una ayuda a la elección de zona, "Arrastrá para elegir la zona. Con Esc cancelás.": antes la pantalla se oscurecía sin explicar qué hacer.
+- L10 — Juan probó la app firmada de `9642a36`, con las tres partes, después de pedirle que grabara la pantalla donde está la barra y mirara que no saliera en el video: "quedó impecable". Hay dos videos de esa sesión, de 14,6 y 11,8 s. macOS siguió sin caídas. Sin comprobar: lo que lista cada PR.
