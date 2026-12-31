@@ -70,15 +70,16 @@
     background: transparent;
   }
 
-  /* El margen es el lugar que `bar.rs` deja alrededor para el brillo. */
   main {
+    /* El lugar que deja `GLOW` en `bar.rs`: tienen que coincidir. */
+    --space: 28px;
     --glow: var(--video-signal-problem);
     position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
-    height: calc(100vh - 56px);
-    margin: 28px;
+    height: calc(100vh - 2 * var(--space));
+    margin: var(--space);
     padding: 0 12px 0 16px;
     border-radius: var(--radius-main);
     background: var(--background);
@@ -135,7 +136,7 @@
   }
 
   .dot.saving {
-    background: var(--text-2);
+    background: var(--glow);
   }
 
   .clock {
@@ -151,10 +152,5 @@
 
   button {
     padding: 8px 12px;
-  }
-
-  /* No hay lugar para que se levanten: la ventana termina en el borde. */
-  button:enabled:hover {
-    transform: none;
   }
 </style>
