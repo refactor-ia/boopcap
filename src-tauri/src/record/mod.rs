@@ -119,9 +119,9 @@ struct Active {
     source: Source,
     session: platform::Session,
     path: PathBuf,
-    /// Vacío si no se pidió el video que se acerca a los clics.
+    /// `None` si no se pidió el video que se acerca a los clics, o si se graba una ventana.
     #[cfg(target_os = "macos")]
-    clicks: Clicks,
+    clicks: Option<Clicks>,
     /// Lo grabado hasta la última pausa.
     recorded: Duration,
     /// Desde cuándo graba sin parar, o `None` si está en pausa.
@@ -134,7 +134,7 @@ struct Stopped {
     /// `false` si no llegó a grabar nada.
     result: Result<bool, String>,
     #[cfg(target_os = "macos")]
-    clicks: Vec<zoom::Click>,
+    clicks: Option<Vec<zoom::Click>>,
 }
 
 impl Active {
@@ -239,11 +239,7 @@ fn start(
     *recorder.active.lock().unwrap() = Some(Active {
         source,
         #[cfg(target_os = "macos")]
-        clicks: if zoom {
-            session.watch_clicks()
-        } else {
-            Clicks::default()
-        },
+        clicks: zoom.then(|| session.watch_clicks()).flatten(),
         session,
         path,
         recorded: Duration::ZERO,
@@ -299,7 +295,9 @@ impl Recorder {
             path: active.path,
             result,
             #[cfg(target_os = "macos")]
-            clicks: std::mem::take(&mut *active.clicks.lock().unwrap()),
+            clicks: active
+                .clicks
+                .map(|clicks| std::mem::take(&mut *clicks.lock().unwrap())),
         })
     }
 
@@ -371,15 +369,25 @@ pub fn finish(app: &AppHandle, interrupted: Option<String>) {
     #[cfg(target_os = "macos")]
     let complete = stopped.result == Ok(true);
     let result = notice(&stopped.path, stopped.result, interrupted);
+    #[cfg(target_os = "macos")]
+    let result = match &stopped.clicks {
+        Some(clicks) if clicks.is_empty() => result.map(|saved| {
+            format!("{saved}. No se detectaron clics, así que no hay video con acercamientos")
+        }),
+        _ => result,
+    };
     background::update_recording(app);
     bar::sync(app);
     let _ = app.emit_to(MAIN, "recording-finished", result);
     // Aparte, porque puede tardar: mientras tanto se puede empezar otra grabación.
     #[cfg(target_os = "macos")]
-    if complete && !stopped.clicks.is_empty() {
+    if let Some(clicks) = stopped
+        .clicks
+        .filter(|clicks| complete && !clicks.is_empty())
+    {
         let app = app.clone();
         thread::spawn(move || {
-            let result = add_zoom(&stopped.path, &stopped.clicks)
+            let result = add_zoom(&stopped.path, &clicks)
                 .map(|path| format!("Video con acercamientos guardado en {}", path.display()))
                 .map_err(|e| {
                     format!(
@@ -395,8 +403,13 @@ pub fn finish(app: &AppHandle, interrupted: Option<String>) {
 /// Arma, al lado de la grabación, el video que se acerca a los clics. Devuelve dónde quedó.
 #[cfg(target_os = "macos")]
 fn add_zoom(original: &Path, clicks: &[zoom::Click]) -> Result<PathBuf, String> {
+    // De a uno: es pesado, y varios juntos frenarían la grabación que siga.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap();
     // Mientras se arma no termina en `.mp4`, así la galería no lo muestra.
-    let partial = original.with_extension("zoom");
+    let partial = original.with_extension("zoom-parcial");
+    // Puede quedar de una vez que se cerró la app: con ese archivo ahí, no se podría armar.
+    let _ = fs::remove_file(&partial);
     let made = platform::compose(original, clicks, &partial).and_then(|()| {
         let dir = original.parent().unwrap_or(Path::new(""));
         let name = original.file_stem().unwrap_or_default().to_string_lossy();
@@ -570,7 +583,7 @@ mod tests {
         let original = PathBuf::from(var("BOOPCAP_IN"));
         let path = add_zoom(&original, &clicks).unwrap();
         println!("{}", path.display());
-        assert!(!original.with_extension("zoom").exists());
+        assert!(!original.with_extension("zoom-parcial").exists());
     }
 
     #[test]
@@ -581,6 +594,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let original = dir.join("a.mp4");
         fs::write(&original, "esto no es un video").unwrap();
+        fs::write(dir.join("a.zoom-parcial"), "de antes").unwrap();
         let click = zoom::Click {
             time: 1.0,
             x: 1.0,

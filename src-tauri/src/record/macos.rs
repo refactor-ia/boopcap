@@ -597,11 +597,10 @@ impl Session {
         })
     }
 
-    /// Los clics que se hagan de ahora en más. De una ventana, ninguno.
-    pub fn watch_clicks(&self) -> Clicks {
+    /// Los clics que se hagan de ahora en más. `None` si se graba una ventana.
+    pub fn watch_clicks(&self) -> Option<Clicks> {
         let writer = Arc::downgrade(&self.output.ivars().writer);
-        self.area
-            .map_or_else(Clicks::default, |area| zoom::watch(writer, area))
+        self.area.map(|area| zoom::watch(writer, area))
     }
 
     pub fn pause(&self) -> Result<(), String> {
