@@ -188,12 +188,24 @@
     autoRefresh();
   }
 
+  let changingLook = false;
+  let changeLookAgain = false;
+
+  /** De a un cambio por vez, y el último gana: dos juntos podrían aplicarse en otro orden. */
   async function changeLook() {
     saveLook(look);
+    changeLookAgain = true;
+    if (changingLook) return;
+    changingLook = true;
     try {
-      await invoke("set_camera_look", { look });
+      while (changeLookAgain) {
+        changeLookAgain = false;
+        await invoke("set_camera_look", { look });
+      }
     } catch (e) {
       error = String(e);
+    } finally {
+      changingLook = false;
     }
   }
 

@@ -24,7 +24,8 @@ export function loadLook(): Look {
     const saved = JSON.parse(localStorage.getItem(KEY) ?? "{}");
     // Un valor que ya no existe vuelve al de siempre.
     const valid = Object.entries(saved).filter(
-      ([key, value]) => key in options && String(value) in options[key as keyof Options],
+      ([key, value]) => Object.hasOwn(options, key) &&
+        Object.hasOwn(options[key as keyof Options], String(value)),
     );
     return { ...usual, ...Object.fromEntries(valid) };
   } catch {

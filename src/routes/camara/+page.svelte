@@ -55,6 +55,7 @@
 <main
   data-tauri-drag-region="deep"
   class={[look?.shape, look?.halo]}
+  hidden={!look}
   style:--halo={look && colors[look.color]}
 >
   <div class="picture">

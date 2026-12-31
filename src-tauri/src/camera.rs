@@ -12,7 +12,11 @@ use tauri::{
     webview::{PermissionKind, PermissionResponse},
 };
 
-use crate::{background::MAIN, zone::Rect};
+use crate::{
+    background::MAIN,
+    record::{Recorder, Source},
+    zone::Rect,
+};
 
 pub const TITLE: &str = "Cámara de Boopcap";
 const LABEL: &str = "camera";
@@ -105,7 +109,7 @@ pub fn show_camera(app: AppHandle, visible: bool, look: Look) -> Result<(), Stri
         (None, true) => {
             open(&app, look).map_err(|e| format!("No se pudo mostrar la cámara: {e}"))?;
             #[cfg(target_os = "macos")]
-            app.state::<crate::record::Recorder>()
+            app.state::<Recorder>()
                 .camera_shown()
                 .map_err(|e| format!("La cámara no va a salir en la grabación en curso: {e}"))?;
             Ok(())
@@ -129,13 +133,13 @@ pub fn set_camera_look(app: AppHandle, look: Look) -> Result<(), String> {
     let Some(window) = app.get_webview_window(LABEL) else {
         return Ok(());
     };
-    resize(&window, look).map_err(|e| format!("No se pudo cambiar la cámara: {e}"))?;
+    resize(&app, &window, look).map_err(|e| format!("No se pudo cambiar la cámara: {e}"))?;
     app.emit_to(LABEL, "camera-look", look)
         .map_err(|e| format!("No se pudo cambiar la cámara: {e}"))
 }
 
-/// Conserva el centro y no la deja salir de la pantalla.
-fn resize(window: &WebviewWindow, look: Look) -> tauri::Result<()> {
+/// Conserva el centro y no la deja salir de la pantalla ni, si estaba adentro, de lo que se graba.
+fn resize(app: &AppHandle, window: &WebviewWindow, look: Look) -> Result<(), Box<dyn Error>> {
     let (width, height) = look.window_size();
     let scale = window.scale_factor()?;
     let before = area(window.outer_position()?, window.outer_size()?, scale);
@@ -157,8 +161,17 @@ fn resize(window: &WebviewWindow, look: Look) -> tauri::Result<()> {
             &area(work.position, work.size, monitor.scale_factor()),
         );
     }
+    let recorded = match app.state::<Recorder>().source() {
+        Some(Source::Monitor { id }) => Some(recorded_area(app, id, None)?),
+        Some(Source::Zone { monitor, rect }) => Some(recorded_area(app, monitor, Some(rect))?),
+        _ => None,
+    };
+    if let Some(recorded) = recorded.filter(|r| r.whole.contains(&before)) {
+        after = keep_inside(after, &recorded.free);
+    }
     window.set_size(LogicalSize::new(width, height))?;
-    place(window, after.x, after.y)
+    place(window, after.x, after.y)?;
+    Ok(())
 }
 
 /// En las unidades de `Area`.
@@ -261,6 +274,44 @@ fn move_into(
     monitor: u32,
     zone: Option<Rect>,
 ) -> Result<(), Box<dyn Error>> {
+    let recorded = recorded_area(app, monitor, zone)?;
+    let bubble = area(
+        window.outer_position()?,
+        window.outer_size()?,
+        window.scale_factor()?,
+    );
+    if recorded.whole.contains(&bubble) {
+        return Ok(());
+    }
+    // En Windows la burbuja cambia de tamaño al pasar a una pantalla con otra escala.
+    let unit = if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        recorded.scale
+    };
+    let own = window.scale_factor()?;
+    let size = window.outer_size()?.to_logical::<f64>(own);
+    let (x, y) = bottom_left(
+        &recorded.free,
+        (size.width * unit, size.height * unit),
+        MARGIN * unit,
+    );
+    place(window, x, y)?;
+    Ok(())
+}
+
+/// Lo que se graba y la parte donde conviene poner la cámara.
+struct Recorded {
+    whole: Area,
+    free: Area,
+    scale: f64,
+}
+
+fn recorded_area(
+    app: &AppHandle,
+    monitor: u32,
+    zone: Option<Rect>,
+) -> Result<Recorded, Box<dyn Error>> {
     let origin = xcap::Monitor::all()?
         .into_iter()
         .find(|m| m.id().is_ok_and(|id| id == monitor))
@@ -278,7 +329,7 @@ fn move_into(
     let screen = area(*monitor.position(), *monitor.size(), scale);
     // En la pantalla completa, lejos del Dock o de la barra de tareas, que la taparían.
     let work = monitor.work_area();
-    let (recorded, free) = match zone {
+    let (whole, free) = match zone {
         None => (screen, area(work.position, work.size, scale)),
         Some(rect) => {
             let zone = area(
@@ -294,29 +345,7 @@ fn move_into(
             (zone, zone)
         }
     };
-    let bubble = area(
-        window.outer_position()?,
-        window.outer_size()?,
-        window.scale_factor()?,
-    );
-    if recorded.contains(&bubble) {
-        return Ok(());
-    }
-    // En Windows la burbuja cambia de tamaño al pasar a una pantalla con otra escala.
-    let unit = if cfg!(target_os = "macos") {
-        1.0
-    } else {
-        scale
-    };
-    let own = window.scale_factor()?;
-    let size = window.outer_size()?.to_logical::<f64>(own);
-    let (x, y) = bottom_left(
-        &free,
-        (size.width * unit, size.height * unit),
-        MARGIN * unit,
-    );
-    place(window, x, y)?;
-    Ok(())
+    Ok(Recorded { whole, free, scale })
 }
 
 fn area(position: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale: f64) -> Area {
