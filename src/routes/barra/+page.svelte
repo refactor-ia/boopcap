@@ -46,7 +46,11 @@
   });
 </script>
 
-<main data-tauri-drag-region="deep" aria-label="Controles de la grabación">
+<main
+  class={{ paused, saving }}
+  data-tauri-drag-region="deep"
+  aria-label="Controles de la grabación"
+>
   <p role="status"><span class={["dot", { paused, saving }]}></span>{label}</p>
   <span class="clock">{clock}</span>
   <div class="actions">
@@ -67,17 +71,53 @@
   }
 
   main {
+    /* El lugar que deja `GLOW` en `bar.rs`: tienen que coincidir. */
+    --space: 28px;
+    --glow: var(--video-signal-problem);
+    position: relative;
     display: flex;
     align-items: center;
     gap: 12px;
-    height: 100vh;
+    height: calc(100vh - 2 * var(--space));
+    margin: var(--space);
     padding: 0 12px 0 16px;
-    border: 1px solid var(--border);
     border-radius: var(--radius-main);
     background: var(--background);
     white-space: nowrap;
     cursor: grab;
     user-select: none;
+  }
+
+  main.paused {
+    --glow: var(--accent-spark);
+  }
+
+  main.saving {
+    --glow: var(--video-accent);
+  }
+
+  /* Tiene que encontrarse de un vistazo sobre un fondo oscuro y con varias pantallas. */
+  main::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow:
+      0 0 0 2px var(--glow),
+      0 0 24px 4px var(--glow);
+    pointer-events: none;
+    animation: breathe 2.4s ease-in-out infinite;
+  }
+
+  main.paused::before,
+  main.saving::before {
+    animation: none;
+  }
+
+  @keyframes breathe {
+    50% {
+      opacity: 0.55;
+    }
   }
 
   .dot {
@@ -96,7 +136,7 @@
   }
 
   .dot.saving {
-    background: var(--text-2);
+    background: var(--glow);
   }
 
   .clock {
@@ -112,10 +152,5 @@
 
   button {
     padding: 8px 12px;
-  }
-
-  /* No hay lugar para que se levanten: la ventana termina en el borde. */
-  button:enabled:hover {
-    transform: none;
   }
 </style>
