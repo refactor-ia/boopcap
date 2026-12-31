@@ -7,6 +7,7 @@
   import CameraLook from "$lib/CameraLook.svelte";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import { loadLook, saveLook } from "$lib/look";
+  import Settings from "$lib/Settings.svelte";
 
   type Listed = { id: number; title: string; detail: string };
   type Source = Listed & { type: "monitor" | "window"; key: string };
@@ -37,6 +38,7 @@
   let audio = $state({ microphone: true, system: false });
   let camera = $state(false);
   let look = $state(loadLook());
+  let settings: Settings;
   let shortcut = $state<{ keys: string; available: boolean }>();
   let pauseButton = $state<HTMLButtonElement>();
   let confirmButton = $state<HTMLButtonElement>();
@@ -350,7 +352,17 @@
 
   <div class="middle">
     <div class="controls">
-      <h1>Boopcap<span class="cursor" aria-hidden="true">_</span></h1>
+      <div class="title">
+        <h1>Boopcap<span class="cursor" aria-hidden="true">_</span></h1>
+        <button
+          title="Preferencias"
+          aria-label="Preferencias"
+          onclick={() => settings.open()}
+          tabindex="0"
+        >
+          <Icon name="settings" />
+        </button>
+      </div>
       <div class="modes" role="radiogroup" aria-label="Qué hacer">
         {@render modeOption("capture", "Capturar")}
         {@render modeOption("record", "Grabar")}
@@ -402,7 +414,7 @@
             />
             {@render switchFace("edit", "Abrir en el editor")}
           </label>
-          <p class="muted help">La captura se copia al portapapeles y se guarda en Imágenes.</p>
+          <p class="muted help">La captura se copia al portapapeles y se guarda en tu carpeta.</p>
         </div>
       {/if}
     </div>
@@ -465,6 +477,8 @@
   </div>
 </main>
 
+<Settings bind:this={settings} />
+
 <style>
   main {
     display: grid;
@@ -522,6 +536,19 @@
     font-family: var(--font-mono);
     font-weight: 400;
     animation: blink 1s steps(1) infinite;
+  }
+
+  .title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .title button {
+    min-height: 32px;
+    padding: 5px;
+    border-color: transparent;
+    color: var(--text-2);
   }
 
   @keyframes blink {

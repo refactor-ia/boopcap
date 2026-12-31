@@ -3,11 +3,14 @@
   import { onMount } from "svelte";
   import "../../app.css";
   import Icon from "$lib/Icon.svelte";
+  import { colors, type Look } from "$lib/look";
 
   type Progress = { status: "idle" | "recording" | "paused"; elapsed: number };
 
   let progress = $state<Progress>();
   let stopping = $state(false);
+  // Sin un color elegido, cambia según el estado.
+  let glow = $state<string>();
 
   const paused = $derived(progress?.status === "paused");
   // Al detener desde el atajo o el ícono, el estado pasa a `idle` mientras se cierra el video.
@@ -40,6 +43,9 @@
 
   onMount(() => {
     update();
+    invoke<{ barColor: string }>("settings").then(({ barColor }) => {
+      glow = colors[barColor as Look["color"]];
+    });
     // También toma los cambios que llegan del atajo y del ícono.
     const timer = setInterval(update, 250);
     return () => clearInterval(timer);
@@ -48,6 +54,7 @@
 
 <main
   class={{ paused, saving }}
+  style:--glow={glow}
   data-tauri-drag-region="deep"
   aria-label="Controles de la grabación"
 >

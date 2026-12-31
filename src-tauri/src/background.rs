@@ -13,7 +13,7 @@ use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
 use crate::{
     capture::Captures,
     record::{self, Status},
-    zone,
+    settings, zone,
 };
 
 pub const MAIN: &str = "main";
@@ -57,6 +57,7 @@ pub fn shortcut_status(status: State<ShortcutStatus>) -> ShortcutStatus {
 }
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
+    settings::load(app.handle());
     // Sin atajo, Boopcap funciona igual: la página principal lo avisa.
     let available = register_shortcut(app)
         .inspect_err(|e| eprintln!("No se pudo registrar {SHORTCUT}: {e}"))

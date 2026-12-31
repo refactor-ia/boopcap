@@ -20,6 +20,7 @@ use xcap::{
 use crate::{
     background::{MAIN, show_main},
     capture::{BUSY, Captures, HIDE_DELAY, ensure_permission, finish, needs_notice, store_capture},
+    settings::Subject,
 };
 
 /// Si una página no carga, tampoco atiende Escape: pasado este tiempo se abandona la selección.
@@ -108,7 +109,7 @@ fn capture(app: &AppHandle) -> Result<Option<String>, String> {
     let Some(Picked { image, .. }) = picked else {
         return shown.map(|()| None).map_err(|e| e.to_string());
     };
-    let saved = store_capture(app, &image);
+    let saved = store_capture(app, &image, &Subject::zone());
     if !restored && needs_notice(&saved) {
         shown = show_main(app);
     }
