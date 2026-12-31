@@ -104,13 +104,16 @@ export const unpackLut = (packed: Uint8Array): Lut => ({
 
 const STORAGE = "camera-lut";
 
-export function saveLut(lut: Lut) {
+export const lutName = () => localStorage.getItem(`${STORAGE}-name`) ?? "";
+
+export function saveLut(lut: Lut, name: string) {
   // De a partes: un LUT entero supera los argumentos que acepta `fromCharCode`.
   let binary = "";
   const packed = packLut(lut);
   for (let i = 0; i < packed.length; i += 4096)
     binary += String.fromCharCode(...packed.subarray(i, i + 4096));
   localStorage.setItem(STORAGE, btoa(binary));
+  localStorage.setItem(`${STORAGE}-name`, name);
 }
 
 export function loadLut(): Lut | undefined {

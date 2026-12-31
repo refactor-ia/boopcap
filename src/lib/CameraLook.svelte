@@ -1,10 +1,11 @@
 <script lang="ts">
   import { colors, options, type Look } from "./look";
-  import { loadLut, MAX_FILE_SIZE, parseCube, saveLut } from "./lut";
+  import { loadLut, lutName, MAX_FILE_SIZE, parseCube, saveLut } from "./lut";
 
   let { look = $bindable(), onchange }: { look: Look; onchange: () => void } = $props();
 
   let hasLut = $state(!!loadLut());
+  let name = $state(lutName());
   let error = $state("");
   let file: HTMLInputElement;
 
@@ -22,7 +23,9 @@
     error = "";
     try {
       if (chosen.size > MAX_FILE_SIZE) throw "Ese archivo es demasiado grande para ser un LUT.";
-      saveLut(parseCube(await chosen.text()));
+      const chosenName = chosen.name.replace(/\.cube$/i, "");
+      saveLut(parseCube(await chosen.text()), chosenName);
+      name = chosenName;
       hasLut = true;
       pick("filter", "custom");
     } catch (e) {
@@ -112,6 +115,9 @@
     </button>
     <input bind:this={file} type="file" accept=".cube" hidden onchange={readLut} />
   </div>
+  {#if look.filter === "custom" && name}
+    <p class="name" title={name}>LUT: {name}</p>
+  {/if}
   <div role="alert">{#if error}<p class="error">{error}</p>{/if}</div>
 </div>
 
@@ -181,6 +187,11 @@
   .filter button {
     min-height: 40px;
     padding: 4px 10px;
+    font-size: 13px;
+  }
+
+  .name {
+    color: var(--text-2);
     font-size: 13px;
   }
 
