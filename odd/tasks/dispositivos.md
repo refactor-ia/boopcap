@@ -26,3 +26,4 @@ Issue: refactor-ia/boopcap#49. Roadmap: #2. Mac y Windows.
 - T1: `Audio::chosen` decide qué micrófono usar. Se llama antes de pedir permisos y de crear el archivo, y otra vez al abrirlo, por si se desconectó en el medio.
 - T1, falta que lo pruebe una persona en Mac: que la lista no pida permisos, que muestre los micrófonos externos, grabar con uno elegido y desconectarlo con la ventana abierta. En Windows solo se comprobó que compila.
 - Juan probó en la app de `a779875` la lista, grabar con uno elegido, desconectarlo y volver a conectarlo, y que ver la lista no pida permisos: "anduvo ok todo". No detalló cada paso.
+- Revisión nativa de T1, aprobada. Corregido: si el micrófono se desconectaba con el menú abierto y se lo elegía igual, quedaba el del sistema sin aviso. Límite: en Windows, si uno se desconecta justo mientras se arma la lista, esa vez no se actualiza; a los dos segundos se pide de nuevo.

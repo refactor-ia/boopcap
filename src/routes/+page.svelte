@@ -197,8 +197,9 @@
     }
   }
 
-  function pickMicrophone(id: string) {
-    audio.device = microphones?.find((microphone) => microphone.id === id) ?? null;
+  /** Con el menú abierto, el elegido pudo desconectarse: se recuerda igual, y la lista lo dice. */
+  function pickMicrophone({ value: id, text: name }: HTMLOptionElement) {
+    audio.device = id ? { id, name } : null;
     localStorage.setItem("microphone", JSON.stringify(audio.device));
   }
 
@@ -519,7 +520,7 @@
                 aria-label="Qué micrófono usar"
                 title={microphoneName}
                 value={audio.device?.id ?? ""}
-                onchange={(e) => pickMicrophone(e.currentTarget.value)}
+                onchange={(e) => pickMicrophone(e.currentTarget.selectedOptions[0])}
                 tabindex="0"
               >
                 <option value="">El del sistema</option>
