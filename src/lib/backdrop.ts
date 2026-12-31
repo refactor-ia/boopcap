@@ -23,10 +23,15 @@ const exists = (fill: string) => Object.hasOwn(fills, fill) || Object.hasOwn(wal
 const MAX_WALLPAPER = 2400;
 
 /** El fondo solo, con esas proporciones. */
-export function paint(fill: string, width: number, height: number): HTMLCanvasElement {
+export function paint(
+  fill: string,
+  width: number,
+  height: number,
+  limit = MAX_WALLPAPER,
+): HTMLCanvasElement {
   const ground = document.createElement("canvas");
   const wallpaper = Object.hasOwn(wallpapers, fill) ? wallpapers[fill] : undefined;
-  const scale = wallpaper ? Math.min(1, MAX_WALLPAPER / Math.max(width, height)) : 1;
+  const scale = wallpaper ? Math.min(1, limit / Math.max(width, height)) : 1;
   ground.width = Math.round(width * scale);
   ground.height = Math.round(height * scale);
   const context = ground.getContext("2d")!;
@@ -108,7 +113,13 @@ export function frameOf(width: number, height: number, { fill, radius }: Backdro
   return frame;
 }
 
-export function draw(canvas: HTMLCanvasElement, image: ImageBitmap, backdrop: Backdrop) {
+/** `final` es para guardar: los fondos con dibujo se pintan con todo su detalle. */
+export function draw(
+  canvas: HTMLCanvasElement,
+  image: ImageBitmap,
+  backdrop: Backdrop,
+  final = false,
+) {
   const place = layout(image.width, image.height, backdrop);
   canvas.width = place.width;
   canvas.height = place.height;
@@ -117,7 +128,7 @@ export function draw(canvas: HTMLCanvasElement, image: ImageBitmap, backdrop: Ba
     context.drawImage(image, 0, 0);
     return;
   }
-  const ground = paint(backdrop.fill, place.width, place.height);
+  const ground = paint(backdrop.fill, place.width, place.height, final ? Infinity : undefined);
   const drawGround = () => context.drawImage(ground, 0, 0, place.width, place.height);
   drawGround();
 
@@ -132,9 +143,11 @@ export function draw(canvas: HTMLCanvasElement, image: ImageBitmap, backdrop: Ba
     context.fill(frame);
     context.restore();
   }
+  context.save();
   context.clip(frame);
   // Donde la captura es transparente se ve el fondo, no la forma que hizo la sombra.
   context.translate(-place.x, -place.y);
   drawGround();
   context.drawImage(image, place.x, place.y);
+  context.restore();
 }

@@ -44,8 +44,9 @@ export const levels = ["Suave", "Medio", "Fuerte", "Muy fuerte", "Tapar"];
 const STROKES = [1.2, 2.2, 3.8, 6.5, 10];
 const MARKERS = [12, 18, 26, 38, 54];
 const FONTS = [14, 18, 26, 38, 54];
-/** Lado de los bloques del difuminado, en píxeles. En el último nivel hay uno solo. */
+/** Lado de los bloques del difuminado, en píxeles. El último nivel tapa todo con un color. */
 const CELLS = [8, 14, 22, 36, Infinity];
+const COVER = "#3a3a42";
 const MARKER_OPACITY = 0.4;
 
 /** Lo que mide una unidad: así un trazo se ve igual en una captura chica y en una enorme. */
@@ -162,45 +163,58 @@ function drawArrow(context: CanvasRenderingContext2D, start: Point, end: Point, 
   context.restore();
 }
 
-/**
- * Reemplaza la zona por bloques promediados. No es un filtro que se pueda deshacer: lo que había
- * no queda en la imagen.
- */
-function drawBlur(
-  context: CanvasRenderingContext2D,
-  mark: Mark,
-  unit: number,
-  image: ImageBitmap,
-) {
+/** Zona de un difuminado, hacia afuera y sin salir de la captura: no queda un borde sin tapar. */
+function blurArea(mark: Mark, image: ImageBitmap): Box {
   const box = boxOf(mark.points);
-  // Hacia afuera y sin salir de la captura: no puede quedar un borde de píxeles sin tapar.
   const x = Math.max(0, Math.floor(box.x));
   const y = Math.max(0, Math.floor(box.y));
-  const width = Math.min(image.width, Math.ceil(box.x + box.width)) - x;
-  const height = Math.min(image.height, Math.ceil(box.y + box.height)) - y;
-  if (width <= 0 || height <= 0) return;
-  const cell = CELLS[mark.weight] * Math.max(1, unit / 2);
-  const columns = Math.max(1, Math.round(width / cell));
-  const rows = Math.max(1, Math.round(height / cell));
-
-  // De a mitades: achicar de un salto saltearía píxeles en vez de promediarlos.
-  let source: CanvasImageSource = image;
-  let [sx, sy, w, h] = [x, y, width, height];
-  do {
-    const [nextW, nextH] = [Math.max(columns, w >> 1), Math.max(rows, h >> 1)];
-    const smaller = document.createElement("canvas");
-    smaller.width = nextW;
-    smaller.height = nextH;
-    smaller.getContext("2d")!.drawImage(source, sx, sy, w, h, 0, 0, nextW, nextH);
-    [source, sx, sy, w, h] = [smaller, 0, 0, nextW, nextH];
-  } while (w > columns || h > rows);
-  // Opaco aunque la captura tenga transparencias en esa parte.
-  context.imageSmoothingEnabled = true;
-  context.imageSmoothingQuality = "high";
-  context.drawImage(source, 0, 0, w, h, x, y, width, height);
+  return {
+    x,
+    y,
+    width: Math.max(0, Math.min(image.width, Math.ceil(box.x + box.width)) - x),
+    height: Math.max(0, Math.min(image.height, Math.ceil(box.y + box.height)) - y),
+  };
 }
 
-/** Los difuminados van primero: si no, taparían otras marcas con la captura original. */
+/** Las marcas no se modifican, se reemplazan: cada una se promedia una sola vez. */
+const blurred = new WeakMap<Mark, HTMLCanvasElement>();
+
+/** La zona en bloques promediados. No es un filtro que se pueda deshacer. */
+function blocksOf(mark: Mark, area: Box, unit: number, image: ImageBitmap): HTMLCanvasElement {
+  const known = blurred.get(mark);
+  if (known) return known;
+  const cell = CELLS[mark.weight] * Math.max(1, unit / 2);
+  const columns = Math.max(1, Math.round(area.width / cell));
+  const rows = Math.max(1, Math.round(area.height / cell));
+  let blocks: HTMLCanvasElement;
+  let source: CanvasImageSource = image;
+  let { x, y, width, height } = area;
+  // De a mitades: achicar de un salto saltearía píxeles en vez de promediarlos.
+  do {
+    const [w, h] = [Math.max(columns, width >> 1), Math.max(rows, height >> 1)];
+    blocks = document.createElement("canvas");
+    blocks.width = w;
+    blocks.height = h;
+    blocks.getContext("2d")!.drawImage(source, x, y, width, height, 0, 0, w, h);
+    source = blocks;
+    [x, y, width, height] = [0, 0, w, h];
+  } while (width > columns || height > rows);
+  const context = blocks.getContext("2d")!;
+  if (mark.weight === CELLS.length - 1) {
+    // Un color fijo: el promedio daría una pista de lo que había.
+    context.fillStyle = COVER;
+    context.fillRect(0, 0, width, height);
+  } else {
+    // Opaco: donde la captura es transparente, lo original se vería a través.
+    const pixels = context.getImageData(0, 0, width, height);
+    for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
+    context.putImageData(pixels, 0, 0);
+  }
+  blurred.set(mark, blocks);
+  return blocks;
+}
+
+/** Dibuja en orden: un difuminado tapa también las marcas que ya estaban. */
 export function drawMarks(
   context: CanvasRenderingContext2D,
   marks: Mark[],
@@ -208,12 +222,35 @@ export function drawMarks(
   image: ImageBitmap,
   frame: Path2D,
 ) {
-  context.save();
-  // Con las esquinas redondeadas, lo difuminado no asoma sobre el fondo.
-  context.clip(frame);
-  for (const mark of marks) if (mark.shape === "blur") drawBlur(context, mark, unit, image);
-  context.restore();
-  for (const mark of marks) drawMark(context, mark, unit);
+  const drawBlur = (mark: Mark, only?: Box) => {
+    const area = blurArea(mark, image);
+    if (!area.width || !area.height) return;
+    context.save();
+    // Con las esquinas redondeadas, no asoma sobre el fondo.
+    context.clip(frame);
+    if (only) {
+      context.beginPath();
+      context.rect(only.x, only.y, only.width, only.height);
+      context.clip();
+    }
+    context.imageSmoothingQuality = "high";
+    const blocks = blocksOf(mark, area, unit, image);
+    context.drawImage(blocks, area.x, area.y, area.width, area.height);
+    context.restore();
+  };
+  const blurs: Mark[] = [];
+  for (const mark of marks) {
+    if (mark.shape !== "blur") {
+      drawMark(context, mark, unit);
+      continue;
+    }
+    drawBlur(mark);
+    // Donde se superponen gana el nivel más alto: uno suave no puede destapar a uno fuerte.
+    const area = blurArea(mark, image);
+    const stronger = blurs.filter(({ weight }) => weight > mark.weight);
+    stronger.sort((a, b) => a.weight - b.weight).forEach((other) => drawBlur(other, area));
+    blurs.push(mark);
+  }
 }
 
 function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: number) {

@@ -91,6 +91,7 @@
   }
 
   function undo() {
+    filling = undefined;
     if (past.length === 0) return;
     future = [marks, ...future];
     marks = past[past.length - 1];
@@ -100,6 +101,7 @@
   }
 
   function redo() {
+    filling = undefined;
     if (future.length === 0) return;
     past = [...past, marks];
     [marks, ...future] = future;
@@ -278,26 +280,25 @@
   });
 
   /** Lo que se guarda: el fondo con las marcas encima. */
-  function result() {
-    if (marks.length === 0) return canvas!;
+  function result(image: ImageBitmap) {
     const merged = document.createElement("canvas");
-    merged.width = canvas!.width;
-    merged.height = canvas!.height;
+    draw(merged, image, backdrop, true);
     const context = merged.getContext("2d")!;
-    context.drawImage(canvas!, 0, 0);
+    context.resetTransform();
     context.translate(place!.x, place!.y);
-    drawMarks(context, marks, unit, image!, frameOf(image!.width, image!.height, backdrop));
+    drawMarks(context, marks, unit, image, frameOf(image.width, image.height, backdrop));
     return merged;
   }
 
   async function save() {
-    if (!image || saving) return;
+    // A mitad de un arrastre faltaría esa marca: podría ser la que tapa un dato.
+    if (!image || saving || draft) return;
     finishText();
     selected = undefined;
     saving = true;
     error = "";
     try {
-      const png = await new Promise<Blob | null>((done) => result().toBlob(done, "image/png"));
+      const png = await new Promise<Blob | null>((done) => result(image!).toBlob(done, "image/png"));
       if (!png) throw "La imagen es demasiado grande para guardarla.";
       message = await invoke<string>("save_edited", await png.arrayBuffer());
     } catch (e) {
@@ -409,20 +410,26 @@
           {/each}
         </div>
       {/if}
-      <div class="set" role="group" aria-label={shape === "blur" ? "Nivel de difuminado" : "Grosor"}>
-        {#each shape === "blur" ? levels : weights as label, value (value)}
-          <button
-            title={label}
-            aria-label={label}
-            aria-pressed={shownWeight === value}
-            onclick={() => restyle({ weight: value })}
-            onmousedown={keepWriting}
-            tabindex="0"
-          >
-            <span class="weight" style:height="{[1, 2, 4, 6, 9][value]}px"></span>
-          </button>
-        {/each}
-      </div>
+      {#if shape !== "block"}
+        <div class="set" role="group" aria-label={shape === "blur" ? "Nivel de difuminado" : "Grosor"}>
+          {#each shape === "blur" ? levels : weights as label, value (value)}
+            <button
+              title={label}
+              aria-label={label}
+              aria-pressed={shownWeight === value}
+              onclick={() => restyle({ weight: value })}
+              onmousedown={keepWriting}
+              tabindex="0"
+            >
+              {#if shape === "blur"}
+                {value + 1}
+              {:else}
+                <span class="weight" style:height="{[1, 2, 4, 6, 9][value]}px"></span>
+              {/if}
+            </button>
+          {/each}
+        </div>
+      {/if}
       {#if shape === "blur"}
         <p class="set level" role="status">
           {levels[shownWeight]}{shownWeight < 2 ? ": puede llegar a leerse" : ""}
