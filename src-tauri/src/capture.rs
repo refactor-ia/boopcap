@@ -178,7 +178,7 @@ pub fn capture_monitor(
     let image = monitor_image(id);
     // La ventana vuelve aunque la captura haya fallado.
     let shown = webview.show().and_then(|()| webview.set_focus());
-    finish(store(&app, &image?), shown)
+    finish(store_capture(&app, &image?), shown)
 }
 
 #[tauri::command(async)]
@@ -190,7 +190,7 @@ pub fn capture_window(
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     let image = window_image(id)?;
-    let saved = store(&app, &image);
+    let saved = store_capture(&app, &image);
     // Si la cerraron mientras tanto, la ventana vuelve para mostrar el aviso.
     let shown = if needs_notice(&saved) {
         show_main(&app)
@@ -220,15 +220,20 @@ fn monitor_image(id: u32) -> Result<RgbaImage, String> {
         .map_err(|e| format!("No se pudo capturar la pantalla: {e}"))
 }
 
+/// Guarda una captura nueva y la deja lista para editar.
+pub fn store_capture(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
+    let saved = store(app, image)?;
+    *app.state::<LastCapture>().0.lock().unwrap() = Some(saved.path.clone());
+    Ok(saved)
+}
+
 pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
     let dir = app
         .path()
         .picture_dir()
         .map(|pictures| pictures.join("Boopcap"))
         .map_err(|e| format!("no se encontró la carpeta de imágenes: {e}"));
-    let saved = store_in(dir, image, |image| copy(image).is_ok())?;
-    *app.state::<LastCapture>().0.lock().unwrap() = Some(saved.path.clone());
-    Ok(saved)
+    store_in(dir, image, |image| copy(image).is_ok())
 }
 
 fn store_in(
