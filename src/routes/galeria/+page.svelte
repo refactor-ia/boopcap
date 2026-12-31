@@ -90,7 +90,14 @@
     }
     playing = item;
     unplayable = false;
+    error = "";
     player.showModal();
+  }
+
+  function closed() {
+    playing = undefined;
+    // Con un video abierto no se recarga: mientras tanto pudo haber otra grabación.
+    load();
   }
 
   /** Las flechas recorren la grilla; Enter y Espacio abren, como en cualquier botón. */
@@ -203,7 +210,7 @@
 </main>
 
 <!-- Al cerrar se quita el video, así deja de sonar y suelta el archivo. -->
-<dialog bind:this={player} aria-label={playing?.name} onclose={() => (playing = undefined)}>
+<dialog bind:this={player} aria-label={playing?.name} onclose={closed}>
   {#if playing?.path}
     <header>
       <h2>{playing.name}</h2>
@@ -211,6 +218,7 @@
       <button onclick={() => player.close()} tabindex="0">Cerrar</button>
     </header>
     <div role="alert">
+      {#if error}<p class="error">{error}</p>{/if}
       {#if unplayable}<p class="error">No se pudo reproducir este video. Probá abrirlo desde su carpeta.</p>{/if}
     </div>
     <!-- svelte-ignore a11y_media_has_caption, a11y_autoplay, a11y_autofocus: todavía no se transcribe, y la persona acaba de pedir verlo -->

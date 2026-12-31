@@ -21,3 +21,5 @@ Issue: refactor-ia/boopcap#36. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - L3 — Revisión con `nan/glm5.4` y `nan/deepseek-v4-flash`. Se descartan los enlaces simbólicos y el error de un video se ve en el reproductor. Límites aceptados: el permiso de los videos ya listados dura hasta cerrar la app, un archivo con enlace duro cuenta como de la carpeta, y con cientos de videos a la vista la memoria crece.
 - L4 — Juan probó la galería y la app se cerró. Causa: `wry` 0.58.2 aborta la app si WebKit cancela un pedido de archivo. Reproducido fuera de la app y corregido con 0.58.3, en su propio PR.
 - L5 — Juan probó la galería con el arreglo, en la app de `dc5ea79`: "galería ok anduvo perfecta."
+- L6 — Segunda pasada adversaria: un enlace puesto de antemano ya no deja leer afuera. Queda el caso de un archivo cambiado por un enlace en el instante de abrirlo. Juan eligió "Aceptar y dejarlo escrito".
+- L7 — Avisos de la revisión nativa del PR 37, corregidos aparte: la grabación en curso no aparece en la lista, un error con un video abierto se ve sobre el video, y al cerrarlo la lista se actualiza.
