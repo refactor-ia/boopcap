@@ -11,12 +11,15 @@ out=${1:?Falta la carpeta de salida}
 version=$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' src-tauri/tauri.conf.json | head -1)
 mkdir -p "$out"
 
-# Con APP se usa una ya compilada y firmada.
+# Con APP se usa una ya compilada y firmada. De qué commit salió no se puede comprobar acá.
 if [ -z "${APP:-}" ]; then
   pnpm tauri build --target universal-apple-darwin --bundles app
 fi
 app="${APP:-${CARGO_TARGET_DIR:-src-tauri/target}/universal-apple-darwin/release/bundle/macos/Boopcap.app}"
 codesign --verify --deep --strict "$app"
+app_version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+[ "$app_version" = "$version" ] || { echo "La app es $app_version y se esperaba $version" >&2; exit 1; }
+[ "$(lipo -archs "$app/Contents/MacOS/boopcap")" = "x86_64 arm64" ] || { echo "La app no es universal" >&2; exit 1; }
 
 # Con `dmgbuild` y no el `.dmg` de Tauri, que abre ventanas del Finder para acomodar los íconos.
 dmg="$out/Boopcap-$version.dmg"
@@ -33,4 +36,4 @@ else
   echo "Sin NOTARY_PROFILE: el instalador queda firmado pero sin aprobar" >&2
 fi
 (cd "$out" && shasum -a 256 "$(basename "$dmg")" | tee "$(basename "$dmg").sha256")
-echo "Hecho desde $(git rev-parse HEAD)"
+echo "Instalador hecho en $(git rev-parse HEAD)${APP:+, con una app compilada aparte}"
