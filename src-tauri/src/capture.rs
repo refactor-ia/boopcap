@@ -146,7 +146,7 @@ pub async fn thumbnail(
     .map_err(|e| e.to_string())?
 }
 
-fn thumbnail_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
+pub fn thumbnail_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let (width, height) =
         thumbnail_size(image.width(), image.height()).ok_or("La imagen está vacía.")?;
     let mut png = io::Cursor::new(Vec::new());

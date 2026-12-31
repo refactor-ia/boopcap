@@ -3,6 +3,7 @@ mod bar;
 mod camera;
 mod capture;
 mod editor;
+mod gallery;
 mod record;
 mod settings;
 mod zone;
@@ -43,6 +44,11 @@ pub fn run() {
             settings::set_file_name,
             settings::set_bar_color,
             settings::preview_file_name,
+            gallery::open_gallery,
+            gallery::gallery_items,
+            gallery::gallery_thumbnail,
+            gallery::edit_from_gallery,
+            gallery::reveal_from_gallery,
             editor::edit_last_capture,
             editor::editor_image,
             editor::save_edited,

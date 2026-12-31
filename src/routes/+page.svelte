@@ -26,6 +26,8 @@
   let message = $state("");
   // El aviso es de una captura, que se puede abrir en el editor.
   let captured = $state(false);
+  // El aviso es de una grabación guardada, que se puede ver en la galería.
+  let saved = $state(false);
   let openEditor = $state(localStorage.getItem("open-editor") === "true");
   let error = $state("");
   // Aparte, para que un fallo al renovar la lista no tape el resultado de una grabación.
@@ -70,7 +72,7 @@
     busy = true;
     error = "";
     message = "";
-    captured = false;
+    captured = saved = false;
     try {
       await action();
     } catch (e) {
@@ -159,7 +161,7 @@
   function refreshByHand() {
     error = "";
     message = "";
-    captured = false;
+    captured = saved = false;
     refresh();
   }
 
@@ -168,6 +170,14 @@
     message = notice ?? "";
     captured = !!notice;
     if (captured && openEditor) await invoke("edit_last_capture");
+  }
+
+  async function openGallery() {
+    try {
+      await invoke("open_gallery");
+    } catch (e) {
+      error = String(e);
+    }
   }
 
   async function editCapture() {
@@ -275,6 +285,7 @@
         stopping = false;
         message = "Ok" in payload ? payload.Ok : "";
         captured = false;
+        saved = "Ok" in payload;
         error = "Err" in payload ? payload.Err : "";
         if (!document.hidden) autoRefresh();
       }),
@@ -345,6 +356,7 @@
         <div class="notice">
           <p>{message}</p>
           {#if captured}<button onclick={editCapture} tabindex="0">Editar</button>{/if}
+          {#if saved}<button onclick={openGallery} tabindex="0">Ver</button>{/if}
         </div>
       {/if}
     </div>
@@ -354,14 +366,19 @@
     <div class="controls">
       <div class="title">
         <h1>Boopcap<span class="cursor" aria-hidden="true">_</span></h1>
-        <button
-          title="Preferencias"
-          aria-label="Preferencias"
-          onclick={() => settings.open()}
-          tabindex="0"
-        >
-          <Icon name="settings" />
-        </button>
+        <div>
+          <button title="Galería" aria-label="Galería" onclick={openGallery} tabindex="0">
+            <Icon name="gallery" />
+          </button>
+          <button
+            title="Preferencias"
+            aria-label="Preferencias"
+            onclick={() => settings.open()}
+            tabindex="0"
+          >
+            <Icon name="settings" />
+          </button>
+        </div>
       </div>
       <div class="modes" role="radiogroup" aria-label="Qué hacer">
         {@render modeOption("capture", "Capturar")}
