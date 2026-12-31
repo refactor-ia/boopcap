@@ -149,7 +149,8 @@ void main() {
 /** Dibuja los cuadros de un video con un filtro, en la placa de video. */
 export function createFilter(canvas: HTMLCanvasElement) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false });
-  if (!gl) throw new Error("No hay WebGL 2.");
+  // Perdido, no falla: dibujaría en negro. Al volver se arma de nuevo.
+  if (!gl || gl.isContextLost()) throw new Error("No hay WebGL 2.");
   const program = gl.createProgram();
   for (const [type, source] of [
     [gl.VERTEX_SHADER, VERTEX],
