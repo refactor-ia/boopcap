@@ -353,14 +353,14 @@
     if (document.querySelector("dialog[open]")) return;
     const command = e.metaKey || e.ctrlKey;
     const target = e.target as HTMLElement;
-    if (command && e.key === "1") mode = "capture";
-    else if (command && e.key === "2") mode = "record";
+    if (command && e.code === "Digit1") mode = "capture";
+    else if (command && e.code === "Digit2") mode = "record";
     else if (command && e.key === ",") settings.open();
     else if (command || e.altKey || e.shiftKey) return;
     else if (e.key.startsWith("Arrow") && target === document.body) {
       // Desde ahí, las flechas ya recorren las tarjetas.
       document.querySelector<HTMLElement>('input[name="source"]:checked')?.focus();
-    } else if (e.key === "Enter" && !target.matches("button, select")) {
+    } else if (e.key === "Enter" && !target.matches("button, select, [role=switch]")) {
       confirmButton?.click();
     } else return;
     e.preventDefault();

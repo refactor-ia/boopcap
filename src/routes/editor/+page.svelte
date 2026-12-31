@@ -83,6 +83,7 @@
   let cursor = $state<string>();
   // Lo que dejó la última flecha del teclado: varias seguidas son un solo paso para deshacer.
   let nudged: Mark | undefined;
+  let nudgedBy: typeof nudge | undefined;
   // El dedo o el mouse que empezó: los demás no mueven ni terminan el trazo.
   let pointer: number | undefined;
   let past = $state.raw<Mark[][]>([]);
@@ -204,18 +205,19 @@
   /** Ajuste fino, en píxeles de la captura. */
   function nudge(dx: number, dy: number) {
     if (selected === undefined || draft) return;
-    settle(move(marks[selected], dx, dy));
+    settle(move(marks[selected], dx, dy), nudge);
   }
 
-  /** Varias teclas seguidas sobre la misma marca son un solo paso para deshacer. */
-  function settle(mark: Mark) {
+  /** Varias teclas seguidas del mismo ajuste, sobre la misma marca, se deshacen juntas. */
+  function settle(mark: Mark, by: typeof nudge) {
     if (selected === undefined) return;
-    if (marks[selected] === nudged) {
+    if (marks[selected] === nudged && nudgedBy === by) {
       marks = replace(selected, mark);
       future = [];
       message = "";
     } else change(replace(selected, mark));
     nudged = mark;
+    nudgedBy = by;
   }
 
   /** Como tirar de la esquina de abajo a la derecha, o de la punta en una línea. */
@@ -224,7 +226,14 @@
     const all = handlesOf(marks[selected], 0);
     const corner = all.find(({ side, end }) => end === 1 || (side.x === 1 && side.y === 1));
     if (!corner) return;
-    settle(stretch(marks[selected], corner, { x: corner.x + dx, y: corner.y + dy }));
+    const to = { x: corner.x + dx, y: corner.y + dy };
+    if (corner.end === undefined) {
+      // Que achicar no la haga desaparecer ni la dé vuelta.
+      const start = all.find(({ side }) => side.x === -1 && side.y === -1)!;
+      if (dx < 0) to.x = Math.max(to.x, Math.min(corner.x, start.x + 8));
+      if (dy < 0) to.y = Math.max(to.y, Math.min(corner.y, start.y + 8));
+    }
+    settle(stretch(marks[selected], corner, to), grow);
   }
 
   /** Pasa a la marca siguiente o anterior. Devuelve si había otra. */
@@ -449,10 +458,11 @@
     } else if (command || e.altKey) {
       return;
     } else if (letter === "tab") {
-      // Recorre las marcas solo si el foco no está en un control. Después de la última, sigue de
-      // largo como siempre.
-      const free = document.activeElement === document.body;
-      if (tool !== "select" || !free || !step(e.shiftKey ? -1 : 1)) return;
+      // Recorre las marcas con el foco en ellas o después de elegir una con el mouse. Tras la
+      // última, sigue de largo como siempre.
+      const focused = document.activeElement;
+      const here = focused === layer || (focused === document.body && selected !== undefined);
+      if (tool !== "select" || !here || !step(e.shiftKey ? -1 : 1)) return;
     } else if (Object.hasOwn(toolKeys, letter)) {
       if (!draft) useTool(toolKeys[letter]);
     } else if (letter >= "1" && letter <= "5" && shape !== "block") {
@@ -599,7 +609,10 @@
           class={["layer", tool]}
           style:cursor
           bind:this={layer}
-          aria-label="Anotaciones"
+          tabindex="0"
+          aria-label={selected === undefined
+            ? `Anotaciones: ${marks.length}`
+            : `Anotación ${selected + 1} de ${marks.length}`}
           onpointerdown={press}
           onpointermove={drag}
           onpointerup={release}

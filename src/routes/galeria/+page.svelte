@@ -101,6 +101,7 @@
       ArrowUp: [0, -1],
       ArrowDown: [0, 1],
     };
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (playing || !Object.hasOwn(steps, e.code) || e.target instanceof HTMLInputElement) return;
     const cards = [...document.querySelectorAll<HTMLElement>("button.open")];
     if (cards.length === 0) return;
@@ -108,7 +109,10 @@
     const top = cards[0].getBoundingClientRect().top;
     const columns = cards.filter((card) => card.getBoundingClientRect().top === top).length;
     const [x, y] = steps[e.code];
-    const next = at < 0 ? 0 : at + x + y * columns;
+    let next = at < 0 ? 0 : at + x + y * columns;
+    // La última fila puede estar incompleta.
+    const rowOf = (index: number) => Math.floor(index / columns);
+    if (y > 0 && next >= cards.length && rowOf(at) < rowOf(cards.length - 1)) next = cards.length - 1;
     cards[next]?.focus();
     e.preventDefault();
   }
