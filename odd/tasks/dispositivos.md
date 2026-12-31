@@ -25,3 +25,4 @@ Issue: refactor-ia/boopcap#49. Roadmap: #2. Mac y Windows.
 - T1, micrófono: la página guarda `{ id, name }` y lo manda en `Audio.device`. Va también el nombre, y no solo el identificador, porque el sistema no sabe nombrar un micrófono desconectado y el aviso tiene que decir cuál es.
 - T1: `Audio::chosen` decide qué micrófono usar. Se llama antes de pedir permisos y de crear el archivo, y otra vez al abrirlo, por si se desconectó en el medio.
 - T1, falta que lo pruebe una persona en Mac: que la lista no pida permisos, que muestre los micrófonos externos, grabar con uno elegido y desconectarlo con la ventana abierta. En Windows solo se comprobó que compila.
+- Juan probó en la app de `a779875` la lista, grabar con uno elegido, desconectarlo y volver a conectarlo, y que ver la lista no pida permisos: "anduvo ok todo". No detalló cada paso.
