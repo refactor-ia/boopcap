@@ -50,6 +50,16 @@ impl Captures {
     }
 }
 
+/// La última captura guardada, para abrirla en el editor.
+#[derive(Default)]
+pub struct LastCapture(Mutex<Option<PathBuf>>);
+
+impl LastCapture {
+    pub fn get(&self) -> Option<PathBuf> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 #[derive(Serialize)]
 pub struct Source {
     id: u32,
@@ -168,7 +178,7 @@ pub fn capture_monitor(
     let image = monitor_image(id);
     // La ventana vuelve aunque la captura haya fallado.
     let shown = webview.show().and_then(|()| webview.set_focus());
-    finish(store(&app, &image?), shown)
+    finish(store_capture(&app, &image?), shown)
 }
 
 #[tauri::command(async)]
@@ -180,7 +190,7 @@ pub fn capture_window(
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
     let image = window_image(id)?;
-    let saved = store(&app, &image);
+    let saved = store_capture(&app, &image);
     // Si la cerraron mientras tanto, la ventana vuelve para mostrar el aviso.
     let shown = if needs_notice(&saved) {
         show_main(&app)
@@ -208,6 +218,13 @@ fn monitor_image(id: u32) -> Result<RgbaImage, String> {
         .ok_or("Esa pantalla ya no está conectada. Actualizá la lista.")?
         .capture_image()
         .map_err(|e| format!("No se pudo capturar la pantalla: {e}"))
+}
+
+/// Guarda una captura nueva y la deja lista para editar.
+pub fn store_capture(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
+    let saved = store(app, image)?;
+    *app.state::<LastCapture>().0.lock().unwrap() = Some(saved.path.clone());
+    Ok(saved)
 }
 
 pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {

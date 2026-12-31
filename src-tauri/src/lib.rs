@@ -2,6 +2,7 @@ mod background;
 mod bar;
 mod camera;
 mod capture;
+mod editor;
 mod record;
 mod zone;
 
@@ -11,6 +12,8 @@ use tauri::WindowEvent;
 pub fn run() {
     tauri::Builder::default()
         .manage(capture::Captures::default())
+        .manage(capture::LastCapture::default())
+        .manage(editor::Editors::default())
         .manage(zone::Zone::default())
         .manage(record::Recorder::default())
         .manage(bar::Bar::default())
@@ -30,6 +33,9 @@ pub fn run() {
             capture::thumbnail,
             capture::capture_monitor,
             capture::capture_window,
+            editor::edit_last_capture,
+            editor::editor_image,
+            editor::save_edited,
             camera::camera_visible,
             camera::show_camera,
             camera::camera_look,
