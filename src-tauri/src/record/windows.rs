@@ -5,7 +5,7 @@ use std::{
     error::Error,
     os::windows::ffi::OsStrExt,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 
@@ -13,11 +13,11 @@ use windows::{
     Win32::{
         Media::MediaFoundation::*,
         System::{
-            Com::CoIncrementMTAUsage,
+            Com::{CoIncrementMTAUsage, CoTaskMemFree},
             Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         },
     },
-    core::{GUID, PCWSTR, Result as WinResult},
+    core::{GUID, PCWSTR, PWSTR, Result as WinResult},
 };
 use windows_capture::{
     capture::{CaptureControl, Context, GraphicsCaptureApiHandler},
@@ -434,6 +434,52 @@ impl Encoder {
         // SAFETY: consume el codificador, así que no se escribe después.
         unsafe { self.writer.Finalize() }
     }
+}
+
+/// Las cámaras conectadas.
+pub fn cameras() -> Result<Vec<Device>, String> {
+    // Alcanza con una vez, y la ventana pide la lista todo el tiempo.
+    static STARTED: Once = Once::new();
+    // SAFETY: las llamadas siguen la documentación de Media Foundation. La lista y los textos los
+    // reserva el sistema y se liberan después de copiarlos.
+    let list = || unsafe {
+        // Si falla, falla también lo que sigue.
+        STARTED.call_once(|| drop(start_media_foundation()));
+        let mut attributes = None;
+        MFCreateAttributes(&mut attributes, 1)?;
+        let attributes = attributes.expect("Media Foundation devolvió los atributos");
+        attributes.SetGUID(
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE,
+            &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID,
+        )?;
+        let mut found = std::ptr::null_mut();
+        let mut count = 0;
+        MFEnumDeviceSources(&attributes, &mut found, &mut count)?;
+        let sources: Vec<Option<IMFActivate>> =
+            (0..count as usize).map(|i| found.add(i).read()).collect();
+        CoTaskMemFree(Some(found.cast()));
+        let text = |source: &IMFActivate, key| -> WinResult<String> {
+            let (mut text, mut length) = (PWSTR::null(), 0);
+            source.GetAllocatedString(key, &mut text, &mut length)?;
+            let copy = String::from_utf16_lossy(text.as_wide());
+            CoTaskMemFree(Some(text.as_ptr().cast()));
+            Ok(copy)
+        };
+        sources
+            .iter()
+            .flatten()
+            .map(|source| {
+                Ok(Device {
+                    id: text(
+                        source,
+                        &MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK,
+                    )?,
+                    name: text(source, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME)?,
+                })
+            })
+            .collect::<WinResult<Vec<_>>>()
+    };
+    list().map_err(|e| format!("No se pudieron listar las cámaras: {}", e.message()))
 }
 
 /// Queda iniciado hasta que se cierra la app: el sistema cuenta los usos.

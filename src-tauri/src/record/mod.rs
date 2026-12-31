@@ -78,12 +78,12 @@ impl Source {
     }
 }
 
-/// Un micrófono, como lo identifica el sistema.
+/// Un micrófono o una cámara, como los identifica el sistema.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Device {
-    id: String,
+    pub id: String,
     /// Puede repetirse. También sirve para nombrarlo cuando no está conectado.
-    name: String,
+    pub name: String,
 }
 
 /// Qué sonidos se graban.
@@ -170,6 +170,11 @@ pub fn list_microphones() -> Result<Vec<Device>, String> {
     platform::microphones()
 }
 
+/// Las cámaras conectadas. No enciende nada ni pide permisos.
+pub fn cameras() -> Result<Vec<Device>, String> {
+    platform::cameras()
+}
+
 #[tauri::command(async)]
 pub fn start_recording(
     app: AppHandle,
@@ -207,6 +212,10 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     }
     // Va primero, para no pedir permisos ni mover la cámara si no se va a grabar.
     audio.chosen(platform::find_microphone)?;
+    // Al grabar una ventana la cámara no sale.
+    if !matches!(source, Source::Window { .. }) {
+        camera::ensure_ready(app)?;
+    }
     ensure_permission()?;
     // Puede esperar a que la persona responda: va antes de tomar el turno, para no trabar la salida.
     if audio.microphone {

@@ -153,25 +153,33 @@ unsafe fn observe(
 
 /// Los micrófonos conectados.
 pub fn microphones() -> Result<Vec<Device>, String> {
+    // SAFETY: las constantes existen desde macOS 14, que es lo que pide la app.
+    unsafe {
+        let kinds = [AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal];
+        Ok(devices(&kinds, AVMediaTypeAudio))
+    }
+}
+
+/// Los dispositivos conectados de esos tipos. No enciende nada ni pide permisos.
+pub fn devices(kinds: &[&AVCaptureDeviceType], media: Option<&AVMediaType>) -> Vec<Device> {
     // La ventana los pide todo el tiempo desde hilos que nunca vacían la memoria temporal.
     autoreleasepool(|_| {
-        // SAFETY: las constantes existen desde macOS 14, que es lo que pide la app.
+        // SAFETY: solo consulta los dispositivos.
         unsafe {
-            let kinds = [AVCaptureDeviceTypeMicrophone, AVCaptureDeviceTypeExternal];
             let found =
                 AVCaptureDeviceDiscoverySession::discoverySessionWithDeviceTypes_mediaType_position(
-                    &NSArray::from_slice(&kinds),
-                    AVMediaTypeAudio,
+                    &NSArray::from_slice(kinds),
+                    media,
                     AVCaptureDevicePosition::Unspecified,
                 );
-            Ok(found
+            found
                 .devices()
                 .iter()
                 .map(|device| Device {
                     id: device.uniqueID().to_string(),
                     name: device.localizedName().to_string(),
                 })
-                .collect())
+                .collect()
         }
     })
 }

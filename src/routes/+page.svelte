@@ -46,9 +46,11 @@
     // El micrófono elegido, o `null` para usar el del sistema.
     device: JSON.parse(localStorage.getItem("microphone") ?? "null") as Device | null,
   });
-  // `undefined` hasta que se sepa cuáles están conectados.
-  let microphones = $state<Device[]>();
+  // Los conectados. Vacío hasta que se sepa cuáles son.
+  let connected = $state<{ microphones?: Device[]; cameras?: Device[] }>({});
   let camera = $state(false);
+  // La cámara elegida, o `null` para usar la del sistema.
+  let cameraDevice = $state(JSON.parse(localStorage.getItem("camera") ?? "null") as Device | null);
   let look = $state(loadLook());
   let settings: Settings;
   let shortcut = $state<{ keys: string; available: boolean }>();
@@ -62,15 +64,13 @@
 
   // Lo elegido figura siempre: si no está conectado, no se elige otro por la persona. El aviso va
   // adelante porque un nombre largo se corta.
-  const microphoneChoices = $derived.by(() => {
-    const chosen = audio.device;
-    if (!chosen || microphones?.some(({ id }) => id === chosen.id)) return microphones ?? [];
-    const name = microphones ? `No conectado: ${chosen.name}` : chosen.name;
-    return [...(microphones ?? []), { id: chosen.id, name }];
-  });
-  const microphoneName = $derived(
-    microphoneChoices.find(({ id }) => id === audio.device?.id)?.name,
-  );
+  function choices(devices: Device[] | undefined, chosen: Device | null) {
+    if (!chosen || devices?.some(({ id }) => id === chosen.id)) return devices ?? [];
+    const name = devices ? `No conectado: ${chosen.name}` : chosen.name;
+    return [...(devices ?? []), { id: chosen.id, name }];
+  }
+  const microphoneChoices = $derived(choices(connected.microphones, audio.device));
+  const cameraChoices = $derived(choices(connected.cameras, cameraDevice));
 
   /** Solo recupera el foco cuando el elemento que lo tenía se deshabilitó o desapareció. */
   async function keepFocus(target: () => HTMLElement | null | undefined) {
@@ -180,27 +180,44 @@
     refresh();
   }
 
-  let listingMicrophones = false;
+  const listing = new Set<keyof typeof connected>();
 
-  /** De a un pedido por vez, para no acumularlos si el sistema no contesta. */
-  async function refreshMicrophones() {
-    if (listingMicrophones) return;
-    listingMicrophones = true;
+  /** De a un pedido por vez de cada lista, para no acumularlos si el sistema no contesta. */
+  async function refreshDevices(kind: keyof typeof connected) {
+    if (listing.has(kind)) return;
+    listing.add(kind);
     try {
-      const connected = await invoke<Device[]>("list_microphones");
+      const devices = await invoke<Device[]>(`list_${kind}`);
       // Sin cambios no se toca nada: el menú puede estar abierto.
-      if (JSON.stringify(connected) !== JSON.stringify(microphones)) microphones = connected;
+      if (JSON.stringify(devices) !== JSON.stringify(connected[kind])) connected[kind] = devices;
     } catch {
-      // Queda la última lista. Al grabar se comprueba igual que el elegido esté conectado.
+      // Queda la última lista. Al usar el elegido se comprueba igual que esté conectado.
     } finally {
-      listingMicrophones = false;
+      listing.delete(kind);
     }
   }
 
+  function refreshVisibleDevices() {
+    refreshDevices("microphones");
+    if (camera) refreshDevices("cameras");
+  }
+
   /** Con el menú abierto, el elegido pudo desconectarse: se recuerda igual, y la lista lo dice. */
-  function pickMicrophone({ value: id, text: name }: HTMLOptionElement) {
-    audio.device = id ? { id, name } : null;
-    localStorage.setItem("microphone", JSON.stringify(audio.device));
+  function pickMicrophone(device: Device | null) {
+    audio.device = device;
+    localStorage.setItem("microphone", JSON.stringify(device));
+  }
+
+  /** Si no se puede abrir, lo avisa la cámara con `camera-problem`. */
+  async function pickCamera(device: Device | null) {
+    cameraDevice = device;
+    localStorage.setItem("camera", JSON.stringify(device));
+    error = "";
+    try {
+      await invoke("set_camera_device", { device });
+    } catch (e) {
+      error = String(e);
+    }
   }
 
   function refreshByHand() {
@@ -257,11 +274,12 @@
     await run(async () => {
       try {
         if (camera) await sendLut();
-        await invoke("show_camera", { visible: camera, look });
+        await invoke("show_camera", { visible: camera, look, device: cameraDevice });
       } finally {
         camera = await invoke<boolean>("camera_visible");
       }
     });
+    refreshVisibleDevices();
     autoRefresh();
   }
 
@@ -356,16 +374,16 @@
     const timer = setInterval(() => {
       if (recording) updateRecorded();
     }, 1000);
-    refreshMicrophones();
-    const microphonesTimer = setInterval(() => {
-      if (!document.hidden) refreshMicrophones();
+    refreshVisibleDevices();
+    const devicesTimer = setInterval(() => {
+      if (!document.hidden) refreshVisibleDevices();
     }, 2000);
     loadShortcut();
     const listeners = [
       getCurrentWindow().onFocusChanged(({ payload: focused }) => {
         if (!focused) return;
         autoRefresh();
-        refreshMicrophones();
+        refreshVisibleDevices();
       }),
       // Capturas que empezaron desde el atajo o el ícono de la barra.
       listen<{ Ok: string | null } | { Err: string }>("zone-result", async ({ payload }) => {
@@ -376,6 +394,7 @@
         if (!document.hidden) autoRefresh();
       }),
       listen("camera-closed", () => (camera = false)),
+      listen<string>("camera-problem", ({ payload }) => (error = payload)),
       listen("recording-changed", updateRecorded),
       listen("shortcuts-changed", loadShortcut),
       listen<{ action: string; source: ["monitor" | "window", number] | null }>(
@@ -395,7 +414,7 @@
     ];
     return () => {
       clearInterval(timer);
-      clearInterval(microphonesTimer);
+      clearInterval(devicesTimer);
       for (const pending of listeners) pending.then((stop) => stop());
       for (const key of Object.keys(thumbnails)) setThumbnail(key);
     };
@@ -433,6 +452,31 @@
 
 {#snippet switchFace(icon: IconName, label: string)}
   <Icon name={icon} /><span>{label}</span><span class="track"></span>
+{/snippet}
+
+{#snippet deviceSelect(
+  label: string,
+  usual: string,
+  devices: Device[],
+  chosen: Device | null,
+  pick: (device: Device | null) => void,
+)}
+  <select
+    aria-label={label}
+    title={devices.find(({ id }) => id === chosen?.id)?.name}
+    value={chosen?.id ?? ""}
+    onchange={(e) => {
+      const { value: id, text: name } = e.currentTarget.selectedOptions[0];
+      pick(id ? { id, name } : null);
+    }}
+    disabled={busy || recording}
+    tabindex="0"
+  >
+    <option value="">{usual}</option>
+    {#each devices as { id, name } (id)}
+      <option value={id}>{name}</option>
+    {/each}
+  </select>
 {/snippet}
 
 {#snippet card(key: string, icon: IconName, title: string, detail: string)}
@@ -516,18 +560,13 @@
               {@render switchFace("microphone", "Micrófono")}
             </label>
             {#if audio.microphone}
-              <select
-                aria-label="Qué micrófono usar"
-                title={microphoneName}
-                value={audio.device?.id ?? ""}
-                onchange={(e) => pickMicrophone(e.currentTarget.selectedOptions[0])}
-                tabindex="0"
-              >
-                <option value="">El del sistema</option>
-                {#each microphoneChoices as { id, name } (id)}
-                  <option value={id}>{name}</option>
-                {/each}
-              </select>
+              {@render deviceSelect(
+                "Qué micrófono usar",
+                "El del sistema",
+                microphoneChoices,
+                audio.device,
+                pickMicrophone,
+              )}
             {/if}
             <label class="switch">
               <input type="checkbox" role="switch" bind:checked={audio.system} tabindex="0" />
@@ -546,6 +585,13 @@
             {@render switchFace("camera", "Cámara")}
           </label>
           {#if camera}
+            {@render deviceSelect(
+              "Qué cámara usar",
+              "La del sistema",
+              cameraChoices,
+              cameraDevice,
+              pickCamera,
+            )}
             <CameraLook bind:look onchange={changeLook} />
             <p class="muted help">
               {#if source?.type === "window"}
