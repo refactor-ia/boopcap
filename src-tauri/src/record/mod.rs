@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{
     background::{self, MAIN},
-    camera,
+    bar, camera,
     capture::ensure_permission,
     zone::{self, Rect},
 };
@@ -204,6 +204,7 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     // Al salir, el hilo principal espera el turno: no se lo puede retener mientras se lo usa.
     drop(turn);
     background::update_recording(app);
+    bar::sync(app);
     let _ = app.emit_to(MAIN, "recording-changed", ());
     Ok(())
 }
@@ -225,6 +226,17 @@ impl Recorder {
             status,
             elapsed: elapsed.as_millis() as u64,
         }
+    }
+
+    /// Cierra el video. Devuelve `None` si no se estaba grabando.
+    fn stop(&self) -> Option<(PathBuf, Result<bool, String>)> {
+        let _turn = self.turn.lock().unwrap();
+        let active = self.active.lock().unwrap().take()?;
+        let stopped = active.session.stop();
+        if stopped == Ok(false) {
+            let _ = fs::remove_file(&active.path);
+        }
+        Some((active.path, stopped))
     }
 
     /// Pausa, o reanuda si ya estaba en pausa. Si no se está grabando, no hace nada.
@@ -289,22 +301,18 @@ pub fn stop_recording(app: AppHandle) {
 
 /// Espera a que el archivo quede cerrado. Si no se está grabando, no hace nada.
 pub fn finish(app: &AppHandle, interrupted: Option<String>) {
-    let recorder = app.state::<Recorder>();
-    let turn = recorder.turn.lock().unwrap();
-    let Some(active) = recorder.active.lock().unwrap().take() else {
+    let Some((path, stopped)) = app.state::<Recorder>().stop() else {
         return;
     };
-    let stopped = active.session.stop();
-    if stopped == Ok(false) {
-        let _ = fs::remove_file(&active.path);
-    }
-    let result = notice(&active.path, stopped, interrupted);
-    drop(turn);
+    let result = notice(&path, stopped, interrupted);
     background::update_recording(app);
-    if result.is_err() {
-        let _ = background::show_main(app);
-    }
+    bar::sync(app);
     let _ = app.emit_to(MAIN, "recording-finished", result);
+}
+
+/// Al salir no se tocan las ventanas: el hilo principal está acá y no podría atenderlas.
+pub fn finish_on_exit(app: &AppHandle) {
+    app.state::<Recorder>().stop();
 }
 
 fn notice(

@@ -189,6 +189,14 @@ pub fn open(app: &AppHandle) {
     }
 }
 
+/// Igual que `open`, pero si hay una captura espera a que termine. No va en el hilo principal: una
+/// elección de zona lo necesita para terminar.
+pub fn open_after_capture(app: &AppHandle) {
+    let captures = app.state::<Captures>();
+    let _turn = captures.wait();
+    let _ = show_main(app);
+}
+
 pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
     // Con la app oculta, macOS no le da el foco a la ventana.
     #[cfg(target_os = "macos")]
