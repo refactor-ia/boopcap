@@ -50,7 +50,9 @@
   const place = $derived(image && layout(image.width, image.height, backdrop));
   const unit = $derived(image ? unitOf(image.width, image.height) : 1);
   const scale = $derived(place ? shownWidth / place.width : 1);
-  const current = $derived(selected === undefined ? undefined : marks[selected]);
+  const current = $derived(
+    writing ? writing.mark : selected === undefined ? undefined : marks[selected],
+  );
   const usesMarker = $derived((current?.shape ?? tool) === "highlight");
   const color = $derived(current?.color ?? (usesMarker ? marker : ink));
   const shownWeight = $derived(current?.weight ?? weight);
@@ -85,9 +87,15 @@
 
   const replace = (index: number, mark: Mark) => marks.map((m, i) => (i === index ? mark : m));
 
-  /** Cambia la marca elegida, o lo que se use para las próximas. */
+  const matches = (mark: Mark, style: Partial<Mark>) =>
+    mark.color === (style.color ?? mark.color) && mark.weight === (style.weight ?? mark.weight);
+
+  /** Cambia la marca elegida o el texto que se escribe, y lo que se usa para las próximas. */
   function restyle(style: Partial<Pick<Mark, "color" | "weight">>) {
-    if (selected !== undefined) change(replace(selected, { ...marks[selected], ...style }));
+    if (writing) Object.assign(writing.mark, style);
+    else if (selected !== undefined && !matches(marks[selected], style)) {
+      change(replace(selected, { ...marks[selected], ...style }));
+    }
     if (style.weight !== undefined) weight = style.weight;
     if (style.color && usesMarker) marker = style.color;
     else if (style.color) ink = style.color;
@@ -117,7 +125,8 @@
   }
 
   function press(e: PointerEvent) {
-    if (e.button !== 0 || saving) return;
+    // Otro dedo no corta el trazo que ya empezó.
+    if (e.button !== 0 || saving || draft) return;
     // El clic no tiene que sacarle el foco al texto antes de guardarlo.
     e.preventDefault();
     if (writing) return finishText();
@@ -148,6 +157,7 @@
   function drag(e: PointerEvent) {
     if (!draft) return;
     const point = pointOf(e);
+    if (e.pointerType === "touch" && !e.isPrimary) return;
     draft =
       grabbed && selected !== undefined
         ? move(marks[selected], point.x - grabbed.x, point.y - grabbed.y)
@@ -157,7 +167,8 @@
   function release() {
     if (!draft) return;
     if (grabbed && selected !== undefined) {
-      if (draft !== marks[selected]) change(replace(selected, draft));
+      const [from, to] = [marks[selected].points[0], draft.points[0]];
+      if (from.x !== to.x || from.y !== to.y) change(replace(selected, draft));
     } else if (draft.points.length > 1) {
       change([...marks, draft]);
     }
@@ -178,9 +189,14 @@
       if (text) change([...marks, { ...mark, text }]);
     } else if (!text) {
       change(marks.filter((_, i) => i !== index));
-    } else if (text !== marks[index].text) {
+    } else if (text !== marks[index].text || !matches(marks[index], mark)) {
       change(replace(index, { ...mark, text }));
     }
+  }
+
+  /** Elegir color o grosor no cierra el texto que se está escribiendo. */
+  function keepWriting(e: MouseEvent) {
+    if (writing) e.preventDefault();
   }
 
   const focus = (element: HTMLElement) => element.focus();
@@ -204,9 +220,12 @@
 
   $effect(() => {
     if (!layer || !place) return;
-    layer.width = place.width;
-    layer.height = place.height;
+    // Cambiar las medidas, aunque sean las mismas, reserva toda la memoria de nuevo.
+    if (layer.width !== place.width) layer.width = place.width;
+    if (layer.height !== place.height) layer.height = place.height;
     const context = layer.getContext("2d")!;
+    context.setTransform(1, 0, 0, 1, 0, 0);
+    context.clearRect(0, 0, place.width, place.height);
     context.translate(place.x, place.y);
     marks.forEach((mark, i) => {
       if (writing?.index === i) return;
@@ -324,6 +343,7 @@
             aria-label={label}
             aria-pressed={color === value}
             onclick={() => restyle({ color: value })}
+            onmousedown={keepWriting}
             tabindex="0"
           >
             <span style:background={value}></span>
@@ -337,6 +357,7 @@
             aria-label={label}
             aria-pressed={shownWeight === value}
             onclick={() => restyle({ weight: value })}
+            onmousedown={keepWriting}
             tabindex="0"
           >
             <span class="weight" style:height="{[2, 4, 7][value]}px"></span>
