@@ -15,6 +15,8 @@
     rect: "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z",
     ellipse: "M4 12a8 6 0 1 0 16 0 8 6 0 1 0-16 0",
     highlight: "m9 15-3 5h6l1-2M9 15l7-11 4 3-7 11z",
+    block: "M4 8h16v8H4zM4 11h16M4 14h16",
+    blur: "M5 5h4v4H5zM15 5h4v4h-4zM10 10h4v4h-4zM5 15h4v4H5zM15 15h4v4h-4z",
     pen: "M4 17c3-9 6-11 8-9s-4 8-1 9 4-5 9-6",
     text: "M5 7V5h14v2M12 5v14M9 19h6",
     undo: "M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6",

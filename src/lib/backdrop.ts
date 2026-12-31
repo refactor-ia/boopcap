@@ -1,4 +1,6 @@
 /** Fondo de una captura: qué hay detrás y cómo se apoya la imagen. */
+import { wallpapers } from "./wallpapers";
+
 type Fill = { label: string; stops: string[] };
 
 /** Con un solo color, es liso. `none` deja la captura como está. */
@@ -14,6 +16,36 @@ export const fills: Record<string, Fill> = {
   gray: { label: "Gris", stops: ["#d5d3dc"] },
   black: { label: "Negro", stops: ["#111014"] },
 };
+
+const exists = (fill: string) => Object.hasOwn(fills, fill) || Object.hasOwn(wallpapers, fill);
+
+/** Los dibujos se pintan hasta esta medida y se estiran: a tamaño real, arrastrar se trabaría. */
+const MAX_WALLPAPER = 2400;
+
+/** El fondo solo, con esas proporciones. */
+export function paint(
+  fill: string,
+  width: number,
+  height: number,
+  limit = MAX_WALLPAPER,
+): HTMLCanvasElement {
+  const ground = document.createElement("canvas");
+  const wallpaper = Object.hasOwn(wallpapers, fill) ? wallpapers[fill] : undefined;
+  const scale = wallpaper ? Math.min(1, limit / Math.max(width, height)) : 1;
+  ground.width = Math.round(width * scale);
+  ground.height = Math.round(height * scale);
+  const context = ground.getContext("2d")!;
+  if (wallpaper) {
+    wallpaper.paint(context, ground.width, ground.height);
+    return ground;
+  }
+  const { stops } = fills[fill];
+  const gradient = context.createLinearGradient(0, 0, ground.width, ground.height);
+  stops.forEach((color, i) => gradient.addColorStop(i / Math.max(stops.length - 1, 1), color));
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, ground.width, ground.height);
+  return ground;
+}
 
 export const ratios: Record<string, { label: string; value?: number }> = {
   auto: { label: "Captura" },
@@ -40,7 +72,7 @@ export function loadBackdrop(): Backdrop {
     const amount = (name: "padding" | "radius" | "shadow") =>
       saved[name] >= 0 && saved[name] <= 100 ? Number(saved[name]) : usual[name];
     return {
-      fill: Object.hasOwn(fills, saved.fill) ? saved.fill : usual.fill,
+      fill: exists(saved.fill) ? saved.fill : usual.fill,
       ratio: Object.hasOwn(ratios, saved.ratio) ? saved.ratio : usual.ratio,
       padding: amount("padding"),
       radius: amount("radius"),
@@ -73,36 +105,49 @@ export function layout(width: number, height: number, { fill, ratio, padding }: 
   };
 }
 
-export function draw(canvas: HTMLCanvasElement, image: ImageBitmap, backdrop: Backdrop) {
+/** Borde de la captura, en sus propios píxeles. */
+export function frameOf(width: number, height: number, { fill, radius }: Backdrop) {
+  const frame = new Path2D();
+  const corner = fill === "none" ? 0 : (radius / 100) * 0.1 * Math.min(width, height);
+  frame.roundRect(0, 0, width, height, corner);
+  return frame;
+}
+
+/** `final` es para guardar: los fondos con dibujo se pintan con todo su detalle. */
+export function draw(
+  canvas: HTMLCanvasElement,
+  image: ImageBitmap,
+  backdrop: Backdrop,
+  final = false,
+) {
   const place = layout(image.width, image.height, backdrop);
   canvas.width = place.width;
   canvas.height = place.height;
   const context = canvas.getContext("2d")!;
-  const { stops } = fills[backdrop.fill];
-  if (stops.length === 0) {
+  if (backdrop.fill === "none") {
     context.drawImage(image, 0, 0);
     return;
   }
-  const gradient = context.createLinearGradient(0, 0, place.width, place.height);
-  stops.forEach((color, i) => gradient.addColorStop(i / Math.max(stops.length - 1, 1), color));
-  context.fillStyle = gradient;
-  context.fillRect(0, 0, place.width, place.height);
+  const ground = paint(backdrop.fill, place.width, place.height, final ? Infinity : undefined);
+  const drawGround = () => context.drawImage(ground, 0, 0, place.width, place.height);
+  drawGround();
 
-  const short = Math.min(image.width, image.height);
-  const radius = (backdrop.radius / 100) * 0.1 * short;
-  const shape = new Path2D();
-  shape.roundRect(place.x, place.y, image.width, image.height, radius);
+  const frame = frameOf(image.width, image.height, backdrop);
+  context.translate(place.x, place.y);
   if (backdrop.shadow > 0) {
+    const short = Math.min(image.width, image.height);
     context.save();
     context.shadowColor = `rgb(0 0 0 / ${backdrop.shadow * 0.7}%)`;
     context.shadowBlur = short * 0.08;
     context.shadowOffsetY = short * 0.025;
-    context.fillStyle = gradient;
-    context.fill(shape);
+    context.fill(frame);
     context.restore();
   }
   context.save();
-  context.clip(shape);
+  context.clip(frame);
+  // Donde la captura es transparente se ve el fondo, no la forma que hizo la sombra.
+  context.translate(-place.x, -place.y);
+  drawGround();
   context.drawImage(image, place.x, place.y);
   context.restore();
 }
