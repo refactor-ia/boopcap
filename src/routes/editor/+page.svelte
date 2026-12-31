@@ -41,6 +41,8 @@
   let draft = $state.raw<Mark>();
   let selected = $state<number>();
   let grabbed: Point | undefined;
+  // El dedo o el mouse que empezó: los demás no mueven ni terminan el trazo.
+  let pointer: number | undefined;
   let past = $state.raw<Mark[][]>([]);
   let future = $state.raw<Mark[][]>([]);
   // Texto que se está escribiendo. `index` es la marca que reemplaza, si ya existía.
@@ -125,10 +127,11 @@
   }
 
   function press(e: PointerEvent) {
-    // Otro dedo no corta el trazo que ya empezó.
     if (e.button !== 0 || saving || draft) return;
     // El clic no tiene que sacarle el foco al texto antes de guardarlo.
     e.preventDefault();
+    // Sin esto, Cmd+C copiaría un aviso seleccionado antes en vez de la imagen.
+    getSelection()?.removeAllRanges();
     if (writing) return finishText();
     const point = pointOf(e);
     if (tool === "text") {
@@ -137,11 +140,13 @@
       selected = undefined;
       writing = {
         index,
-        mark: mark ?? { shape: "text", color: ink, weight, points: [point], text: "" },
+        // Una copia: lo ya escrito sigue en el historial tal como estaba.
+        mark: mark ? { ...mark } : { shape: "text", color: ink, weight, points: [point], text: "" },
       };
       return;
     }
     layer!.setPointerCapture(e.pointerId);
+    pointer = e.pointerId;
     if (tool === "select") {
       selected = markAt(point);
       if (selected !== undefined) {
@@ -155,17 +160,16 @@
   }
 
   function drag(e: PointerEvent) {
-    if (!draft) return;
+    if (!draft || e.pointerId !== pointer) return;
     const point = pointOf(e);
-    if (e.pointerType === "touch" && !e.isPrimary) return;
     draft =
       grabbed && selected !== undefined
         ? move(marks[selected], point.x - grabbed.x, point.y - grabbed.y)
         : extend(draft, point);
   }
 
-  function release() {
-    if (!draft) return;
+  function release(e: PointerEvent) {
+    if (!draft || e.pointerId !== pointer) return;
     if (grabbed && selected !== undefined) {
       const [from, to] = [marks[selected].points[0], draft.points[0]];
       if (from.x !== to.x || from.y !== to.y) change(replace(selected, draft));
@@ -380,7 +384,7 @@
           onpointerdown={press}
           onpointermove={drag}
           onpointerup={release}
-          onpointercancel={cancelDrag}
+          onpointercancel={(e) => e.pointerId === pointer && cancelDrag()}
         ></canvas>
         {#if outline && place}
           <div
