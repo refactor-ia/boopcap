@@ -49,6 +49,21 @@
   let saving = $state(false);
 
   let tool = $state<"select" | Shape>("arrow");
+  const toolKeys: Record<string, typeof tool> = {
+    v: "select",
+    f: "arrow",
+    l: "line",
+    r: "rect",
+    e: "ellipse",
+    b: "block",
+    h: "highlight",
+    d: "pen",
+    t: "text",
+    x: "blur",
+  };
+  const keyOf = (value: typeof tool) =>
+    Object.keys(toolKeys).find((key) => toolKeys[key] === value)!.toUpperCase();
+
   let ink = $state("#ff4d6d");
   let marker = $state("#ffe14d");
   let weight = $state(2);
@@ -189,13 +204,40 @@
   /** Ajuste fino, en píxeles de la captura. */
   function nudge(dx: number, dy: number) {
     if (selected === undefined || draft) return;
-    const mark = move(marks[selected], dx, dy);
+    settle(move(marks[selected], dx, dy));
+  }
+
+  /** Varias teclas seguidas sobre la misma marca son un solo paso para deshacer. */
+  function settle(mark: Mark) {
+    if (selected === undefined) return;
     if (marks[selected] === nudged) {
       marks = replace(selected, mark);
       future = [];
       message = "";
     } else change(replace(selected, mark));
     nudged = mark;
+  }
+
+  /** Como tirar de la esquina de abajo a la derecha, o de la punta en una línea. */
+  function grow(dx: number, dy: number) {
+    if (selected === undefined || draft) return;
+    const all = handlesOf(marks[selected], 0);
+    const corner = all.find(({ side, end }) => end === 1 || (side.x === 1 && side.y === 1));
+    if (!corner) return;
+    settle(stretch(marks[selected], corner, { x: corner.x + dx, y: corner.y + dy }));
+  }
+
+  /** Pasa a la marca siguiente o anterior. Devuelve si había otra. */
+  function step(by: number) {
+    const next = (selected ?? (by > 0 ? -1 : marks.length)) + by;
+    if (next < 0 || next >= marks.length) return false;
+    selected = next;
+    return true;
+  }
+
+  function useTool(next: typeof tool) {
+    tool = next;
+    if (next !== "select") selected = undefined;
   }
 
   function press(e: PointerEvent) {
@@ -395,14 +437,29 @@
     } else if (letter.startsWith("arrow") && selected !== undefined) {
       // En un control, las flechas son del control.
       if (e.target instanceof HTMLInputElement) return;
-      const step = e.shiftKey ? 10 : 1;
-      if (letter === "arrowleft") nudge(-step, 0);
-      else if (letter === "arrowright") nudge(step, 0);
-      else if (letter === "arrowup") nudge(0, -step);
-      else nudge(0, step);
+      const change = e.altKey ? grow : nudge;
+      const by = e.shiftKey ? 10 : 1;
+      if (letter === "arrowleft") change(-by, 0);
+      else if (letter === "arrowright") change(by, 0);
+      else if (letter === "arrowup") change(0, -by);
+      else change(0, by);
     } else if (letter === "escape") {
       cancelDrag();
       selected = undefined;
+    } else if (command || e.altKey) {
+      return;
+    } else if (letter === "tab") {
+      // Recorre las marcas solo si el foco no está en un control. Después de la última, sigue de
+      // largo como siempre.
+      const free = document.activeElement === document.body;
+      if (tool !== "select" || !free || !step(e.shiftKey ? -1 : 1)) return;
+    } else if (Object.hasOwn(toolKeys, letter)) {
+      if (!draft) useTool(toolKeys[letter]);
+    } else if (letter >= "1" && letter <= "5" && shape !== "block") {
+      restyle({ weight: Number(letter) - 1 });
+    } else if (letter === "c" && shape !== "blur") {
+      const all = Object.keys(colors);
+      restyle({ color: all[(all.indexOf(color) + 1) % all.length] });
     } else {
       return;
     }
@@ -424,7 +481,7 @@
 <svelte:window onkeydown={shortcut} />
 
 {#snippet toolOption(value: typeof tool, label: string)}
-  <label title={label}>
+  <label title="{label} ({keyOf(value)})">
     <input
       type="radio"
       name="tool"
