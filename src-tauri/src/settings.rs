@@ -1,6 +1,7 @@
 //! Preferencias: dónde se guardan los archivos, cómo se llaman y el color de la barra.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -25,6 +26,8 @@ pub struct Settings {
     name: String,
     /// Color del brillo de la barra. Vacío, cambia según el estado de la grabación.
     bar_color: String,
+    /// Solo los que se cambiaron. Vacío, está desactivado.
+    shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -34,6 +37,7 @@ impl Default for Settings {
             video_dir: None,
             name: "Boopcap {fecha} {hora}".into(),
             bar_color: String::new(),
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -186,6 +190,24 @@ pub fn set_file_name(app: AppHandle, name: String) -> Result<(), String> {
 #[tauri::command(async)]
 pub fn set_bar_color(app: AppHandle, color: String) -> Result<(), String> {
     update(&app, |settings| settings.bar_color = color).map(drop)
+}
+
+pub fn shortcut(app: &AppHandle, id: &str) -> Option<String> {
+    let current = app.state::<Current>();
+    let settings = current.0.lock().unwrap();
+    settings.shortcuts.get(id).cloned()
+}
+
+pub fn set_shortcut(app: &AppHandle, id: &str, keys: Option<String>) -> Result<(), String> {
+    update(app, |settings| match keys {
+        Some(keys) => {
+            settings.shortcuts.insert(id.into(), keys);
+        }
+        None => {
+            settings.shortcuts.remove(id);
+        }
+    })
+    .map(drop)
 }
 
 /// Cómo quedaría un nombre, con una ventana de ejemplo.

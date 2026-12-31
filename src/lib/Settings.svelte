@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { colors, options } from "./look";
+  import ShortcutList from "./ShortcutList.svelte";
 
   type Kind = "image" | "video";
 
@@ -11,6 +12,7 @@
   let preview = $state("");
   let barColor = $state("");
   let error = $state("");
+  let shown = $state(false);
 
   const kinds: [Kind, string][] = [
     ["image", "Capturas"],
@@ -52,6 +54,7 @@
   export function open() {
     error = "";
     dialog.showModal();
+    shown = true;
     attempt(load);
   }
 
@@ -75,7 +78,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-labelledby="settings-title">
+<dialog bind:this={dialog} aria-labelledby="settings-title" onclose={() => (shown = false)}>
   <div>
     <header>
       <h2 id="settings-title">Preferencias.</h2>
@@ -143,6 +146,14 @@
       {/each}
     </div>
   </fieldset>
+
+  <section aria-labelledby="settings-shortcuts">
+    <h3 id="settings-shortcuts">Atajos, desde cualquier app</h3>
+    <p class="muted">
+      Hacé clic en uno y apretá la combinación nueva. También sirven para un Stream Deck.
+    </p>
+    {#if shown}<ShortcutList />{/if}
+  </section>
 </dialog>
 
 <style>

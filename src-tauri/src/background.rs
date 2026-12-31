@@ -1,40 +1,21 @@
-//! Lo que mantiene a Boopcap a mano sin su ventana: el atajo global y el ícono de la barra.
+//! Lo que mantiene a Boopcap a mano sin su ventana: el ícono de la barra.
 
 use std::{error::Error, thread};
 
-use serde::Serialize;
 use tauri::{
-    App, AppHandle, Manager, State, Wry,
+    App, AppHandle, Manager, Wry,
     menu::{MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder},
     tray::{TrayIcon, TrayIconBuilder},
 };
-use tauri_plugin_global_shortcut::{Builder, GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::Builder;
 
 use crate::{
     capture::Captures,
     record::{self, Status},
-    settings, zone,
+    settings, shortcuts, zone,
 };
 
 pub const MAIN: &str = "main";
-
-/// Se registra y se muestra con el mismo texto.
-#[cfg(target_os = "macos")]
-const SHORTCUT: &str = "Cmd+Shift+2";
-#[cfg(not(target_os = "macos"))]
-const SHORTCUT: &str = "Ctrl+Shift+2";
-
-/// Detiene la grabación. Solo se registra mientras se graba.
-#[cfg(target_os = "macos")]
-const STOP_SHORTCUT: &str = "Cmd+Shift+1";
-#[cfg(not(target_os = "macos"))]
-const STOP_SHORTCUT: &str = "Ctrl+Shift+1";
-
-/// Pausa y reanuda. También solo mientras se graba. Los números del 3 al 6 los usa macOS.
-#[cfg(target_os = "macos")]
-const PAUSE_SHORTCUT: &str = "Cmd+Shift+9";
-#[cfg(not(target_os = "macos"))]
-const PAUSE_SHORTCUT: &str = "Ctrl+Shift+9";
 
 const PAUSE: &str = "Pausar grabación";
 
@@ -45,27 +26,11 @@ struct Tray {
     stop: MenuItem<Wry>,
 }
 
-#[derive(Clone, Copy, Serialize)]
-pub struct ShortcutStatus {
-    keys: &'static str,
-    available: bool,
-}
-
-#[tauri::command]
-pub fn shortcut_status(status: State<ShortcutStatus>) -> ShortcutStatus {
-    *status
-}
-
 pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     settings::load(app.handle());
-    // Sin atajo, Boopcap funciona igual: la página principal lo avisa.
-    let available = register_shortcut(app)
-        .inspect_err(|e| eprintln!("No se pudo registrar {SHORTCUT}: {e}"))
-        .is_ok();
-    app.manage(ShortcutStatus {
-        keys: SHORTCUT,
-        available,
-    });
+    // Si una combinación está ocupada, Boopcap funciona igual y Preferencias lo avisa.
+    app.handle().plugin(Builder::new().build())?;
+    shortcuts::apply(app.handle());
 
     let pause = MenuItemBuilder::with_id("toggle_pause", PAUSE)
         .enabled(false)
@@ -125,28 +90,7 @@ fn show_recording(app: &AppHandle, status: Status) {
             Status::Paused => "Grabación en pausa",
         }));
     }
-    use_shortcut(app, STOP_SHORTCUT, recording, stop_recording);
-    use_shortcut(app, PAUSE_SHORTCUT, recording, toggle_pause);
-}
-
-fn use_shortcut(app: &AppHandle, keys: &'static str, active: bool, action: fn(&AppHandle)) {
-    let shortcuts = app.global_shortcut();
-    if shortcuts.is_registered(keys) == active {
-        return;
-    }
-    let changed = if active {
-        shortcuts.on_shortcut(keys, move |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                action(app);
-            }
-        })
-    } else {
-        shortcuts.unregister(keys)
-    };
-    // Sin atajo se hace igual desde la app o el ícono.
-    if let Err(e) = changed {
-        eprintln!("No se pudo cambiar {keys}: {e}");
-    }
+    shortcuts::apply(app);
 }
 
 fn toggle_pause(app: &AppHandle) {
@@ -158,17 +102,6 @@ fn toggle_pause(app: &AppHandle) {
 fn stop_recording(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || record::finish(&app, None));
-}
-
-fn register_shortcut(app: &App) -> Result<(), Box<dyn Error>> {
-    app.handle().plugin(Builder::new().build())?;
-    app.global_shortcut()
-        .on_shortcut(SHORTCUT, |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                zone::start(app);
-            }
-        })?;
-    Ok(())
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
@@ -198,6 +131,12 @@ pub fn open_after_capture(app: &AppHandle) {
     let _ = show_main(app);
 }
 
+/// Para que la página se muestre si algo que empezó con un atajo necesita atención.
+#[tauri::command(async)]
+pub fn open_main(app: AppHandle) {
+    open_after_capture(&app);
+}
+
 pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
     // Con la app oculta, macOS no le da el foco a la ventana.
     #[cfg(target_os = "macos")]
@@ -208,23 +147,4 @@ pub fn show_main(app: &AppHandle) -> tauri::Result<()> {
         main.set_focus()?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
-
-    #[test]
-    fn el_atajo_es_el_de_cada_sistema() {
-        let modifier = if cfg!(target_os = "macos") {
-            Modifiers::SUPER
-        } else {
-            Modifiers::CONTROL
-        };
-        assert_eq!(
-            SHORTCUT.parse::<Shortcut>().unwrap(),
-            Shortcut::new(Some(modifier | Modifiers::SHIFT), Code::Digit2)
-        );
-    }
 }

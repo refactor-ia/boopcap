@@ -19,7 +19,10 @@ use xcap::{
 
 use crate::{
     background::{MAIN, show_main},
-    capture::{BUSY, Captures, HIDE_DELAY, ensure_permission, finish, needs_notice, store_capture},
+    capture::{
+        BUSY, Captures, HIDE_DELAY, ensure_permission, finish, from_shortcut, monitor_image,
+        needs_notice, store_capture,
+    },
     settings::Subject,
 };
 
@@ -41,6 +44,8 @@ pub struct Zone {
     session: Mutex<Option<Session>>,
     /// Última vez que la app volvió al Dock. Solo cambia en macOS.
     dock_shown: Mutex<Option<Instant>>,
+    /// La última zona capturada, para repetirla. Dura hasta cerrar la app.
+    last: Mutex<Option<(u32, Rect)>>,
 }
 
 struct Session {
@@ -106,14 +111,37 @@ pub fn start(app: &AppHandle) {
 
 fn capture(app: &AppHandle) -> Result<Option<String>, String> {
     let (picked, restored, mut shown) = pick(app)?;
-    let Some(Picked { image, .. }) = picked else {
+    let Some(Picked {
+        image,
+        monitor,
+        rect,
+    }) = picked
+    else {
         return shown.map(|()| None).map_err(|e| e.to_string());
     };
+    *app.state::<Zone>().last.lock().unwrap() = Some((monitor, rect));
     let saved = store_capture(app, &image, &Subject::zone());
     if !restored && needs_notice(&saved) {
         shown = show_main(app);
     }
     finish(saved, shown).map(Some)
+}
+
+/// Captura de nuevo la última zona, sin elegirla. Si todavía no hay una, se elige.
+pub fn repeat(app: &AppHandle) {
+    let last = *app.state::<Zone>().last.lock().unwrap();
+    let Some((monitor, rect)) = last else {
+        return start(app);
+    };
+    from_shortcut(app, true, || {
+        let image = monitor_image(monitor)?;
+        let fits = rect.x + rect.width <= image.width() && rect.y + rect.height <= image.height();
+        if !fits {
+            return Err("La pantalla cambió: elegí la zona de nuevo.".into());
+        }
+        let part = imageops::crop_imm(&image, rect.x, rect.y, rect.width, rect.height).to_image();
+        Ok((part, Subject::zone()))
+    });
 }
 
 /// Deja elegir una zona para grabarla. Devuelve la pantalla y el recorte en píxeles.
