@@ -27,3 +27,4 @@ Issue: refactor-ia/boopcap#52. Roadmap: #2.
 - L6 — Revisión nativa de T1 y T2, aprobada. Corregido: «Guardar y cerrar» espera a un guardado que ya estaba en curso.
 - L7 — Se publica en GitHub. Sin tiendas: "creo que no lo voy a publicar en tiendas". Se usa el perfil de Apple que Juan ya tenía en su llavero.
 - L8 — Pedido: "tenemos forma de embellecer esto?", por la ventana del instalador. Ahora tiene fondo, íconos grandes en su lugar y la indicación de arrastrar. La app es la misma.
+- L9 — Pedidos: "tiene que ser algo puaaaaaaa novedoso" y "con el theme de refactoria? algo de branding no viene mal?". Dirección armada: la carpeta Aplicaciones es la nariz de una cara hecha con la barba de puntos de RefactorIA y, de ojos, el símbolo de Boopcap. "Hacele boop."
