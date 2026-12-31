@@ -413,11 +413,12 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
     const height = lines.length * fontSize(mark.weight, unit) * LINE_HEIGHT;
     return { ...mark.points[0], width, height };
   }
-  const box = boxOf(mark.shape === "arrow" ? routeOf(mark) : mark.points);
+  const route = mark.shape === "arrow" ? routeOf(mark) : mark.points;
+  const box = boxOf(route);
   if (mark.shape === "block" || mark.shape === "blur") return box;
   const stroke = strokeOf(mark, unit);
   const margin =
-    mark.shape === "arrow" ? WING * headAt(routeOf(mark), stroke).head : (stroke / 2) * THICKEST;
+    mark.shape === "arrow" ? WING * headAt(route, stroke).head : (stroke / 2) * THICKEST;
   return {
     x: box.x - margin,
     y: box.y - margin,
@@ -473,7 +474,13 @@ export function stretch(mark: Mark, { side, end, bend }: Handle, to: Point, snap
     const points = [...mark.points];
     points.splice(end, bend ? 0 : 1, to);
     const [before, after] = [points[end - 1], points[end + 1]];
-    if (before && after && distance(to, before, after) < snap) points.splice(end, 1);
+    if (before && after) {
+      if (distance(to, before, after) < snap) points.splice(end, 1);
+    } else if (points.length > 2) {
+      // Un extremo encima de un desvío: los dos en el mismo lugar harían un quiebre.
+      const bend = before ?? after;
+      if (Math.hypot(bend.x - to.x, bend.y - to.y) < snap) points.splice(before ? end - 1 : 1, 1);
+    }
     return { ...mark, points };
   }
   const box = boxOf(mark.points);
