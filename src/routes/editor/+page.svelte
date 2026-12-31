@@ -224,7 +224,10 @@
   function grow(dx: number, dy: number) {
     if (selected === undefined || draft) return;
     const all = handlesOf(marks[selected], 0);
-    const corner = all.find(({ side, end }) => end === 1 || (side.x === 1 && side.y === 1));
+    const tip = marks[selected].points.length - 1;
+    const corner = all.find(
+      ({ side, end, bend }) => (end === tip && !bend) || (side.x === 1 && side.y === 1),
+    );
     if (!corner) return;
     const to = { x: corner.x + dx, y: corner.y + dy };
     if (corner.end === undefined) {
@@ -306,7 +309,7 @@
     else {
       const [dx, dy] = [point.x - grabbed.x, point.y - grabbed.y];
       draft = handle
-        ? stretch(marks[selected], handle, { x: handle.x + dx, y: handle.y + dy })
+        ? stretch(marks[selected], handle, { x: handle.x + dx, y: handle.y + dy }, 6 / scale)
         : move(marks[selected], dx, dy);
     }
   }
@@ -631,9 +634,9 @@
           ></div>
         {/if}
         {#if place}
-          {#each handles as { x, y, side, end } (`${side.x} ${side.y} ${end}`)}
+          {#each handles as { x, y, side, end, bend } (`${side.x} ${side.y} ${end} ${bend}`)}
             <div
-              class="handle"
+              class={["handle", { bend }]}
               style:left="{(x + place.x) * scale}px"
               style:top="{(y + place.y) * scale}px"
             ></div>
@@ -838,6 +841,15 @@
     border-radius: 50%;
     background: var(--text);
     pointer-events: none;
+  }
+
+  /* Todavía no es un desvío: se nota menos. */
+  .handle.bend {
+    width: 7px;
+    height: 7px;
+    margin: -3.5px;
+    background: var(--brand-500);
+    border-color: var(--text);
   }
 
   textarea {

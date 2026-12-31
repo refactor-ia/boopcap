@@ -16,6 +16,7 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - S11 — Más grosores finos: "el mínimo queda muy grueso para mi".
 - S12 — Trazo con presión en formas y flechas: "arranca con un grosor y termina con otro", "cuando arranca finito y termina mas grueso da una sensasión como de presión al dibujar".
 - S13 — "que estas figuras fueran objetos y se pueda variar su forma sin tener que hacerlas desde cero", con "ajuste fino".
+- S14 — Una flecha se puede curvar: "un desvío o varios solo para la flecha".
 - S6 — Se usa con teclado, con foco visible y contraste AA. En Windows compila y pasa los tests en CI; la prueba en una PC real queda afuera.
 
 ## Tasks
@@ -25,6 +26,7 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - [ ] T3 — S5, S6: preferencias de guardado
 - [ ] T4 — S7 a S12: fondos con dibujo, bloque fluo, difuminado, relleno y trazo con presión
 - [ ] T5 — S13: tiradores y ajuste fino
+- [ ] T6 — S14: flecha con curvas
 
 ## Log
 
@@ -43,3 +45,6 @@ Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.m
 - L13 — Juan probó la app conjunta de `f54b7c8` o `af7855e`, con las herramientas nuevas y los filtros: bloque fluo, grosores, relleno, fondos con dibujo y difuminado, "impecable". Del trazo: "me gusta vamos bien encaminados pero hay un defecto [...] ves como termina el trazo en las figuras estas? queda raro. Capaz podemos inventar algo para que no sea lineal? y termine con el ancho que tiene el primer punto?". En rectángulos y elipses el trazo engrosa hacia la mitad y vuelve a afinar.
 - L14 — Pedido: "se podría lograr que estas figuras fueran objetos y se pueda variar su forma sin tener que hacerlas desde cero? [...] PIenso en el resaltado por ejemplo a veces en la primer selección que uno hace no queda del todo bien y tenes que correrlo un milimetro ese ajuste fino a veces es complicado". S13 y T5: tiradores para cambiar tamaño y forma, y flechas del teclado para correr de a un píxel, o de a diez con Shift. Lo recién dibujado queda con sus tiradores sin cambiar de herramienta; el color y el grosor siguen siendo de lo próximo que se dibuje. Un difuminado se mueve, estira y borra solo con la herramienta de elegir: en la prueba, dibujar otro desde la misma esquina lo deformaba y destapaba el dato.
 - L15 — Revisión de T5. Límite: elegir y estirar necesitan el mouse; con teclado se mueve y se borra lo ya elegido.
+- L16 — Pedido: "cuando agarramos y ponemos una flecha específicamente. Podemos curvarla? porque a veces una recta no muestra o tapa algo y queda bueno ese efecto de poder hacer un desvío o varios solo para la flecha eh". S14 y T6: cada tramo de una flecha elegida tiene un punto en el medio; al tirar de él se suma un desvío. Llevarlo de vuelta a la recta lo quita. Las líneas siguen rectas. Límites: una flecha muy corta no muestra el punto, y los desvíos necesitan el mouse.
+- L17 — Revisión de T6 con `nan/glm5.4`, sin BLOCKING. Corregido: un extremo llevado encima de un desvío lo quita, para que no quede un quiebre. Descartado, mirándolo en cuatro casos: que la punta quede torcida con un desvío muy cerca. No hay tests automáticos del editor.
+- L18 — Juan probó la flecha curva en la app de `b0ef72f` y marcó que anduvo bien.
