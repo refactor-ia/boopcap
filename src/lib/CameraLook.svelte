@@ -1,6 +1,6 @@
 <script lang="ts">
   import { colors, options, type Look } from "./look";
-  import { loadLut, parseCube, saveLut } from "./lut";
+  import { loadLut, MAX_FILE_SIZE, parseCube, saveLut } from "./lut";
 
   let { look = $bindable(), onchange }: { look: Look; onchange: () => void } = $props();
 
@@ -21,6 +21,7 @@
     if (!chosen) return;
     error = "";
     try {
+      if (chosen.size > MAX_FILE_SIZE) throw "Ese archivo es demasiado grande para ser un LUT.";
       saveLut(parseCube(await chosen.text()));
       hasLut = true;
       pick("filter", "custom");

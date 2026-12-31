@@ -32,17 +32,27 @@
     }
   }
 
+  /** El sistema puede reiniciar la placa de video: hasta que vuelva, se ve la cámara sin filtro. */
+  function loseFilter(e: Event) {
+    // Sin esto, el navegador no avisa cuando vuelve.
+    e.preventDefault();
+    filter = undefined;
+    filtered = false;
+  }
+
   $effect(() => {
     if (look) applyFilter(look.filter);
   });
 
   $effect(() => {
     if (!filtered) return;
-    let frame = requestAnimationFrame(function draw() {
-      filter!.draw(video);
-      frame = requestAnimationFrame(draw);
-    });
-    return () => cancelAnimationFrame(frame);
+    let frame = 0;
+    // Una vez por cuadro de la cámara, no por cada refresco de la pantalla.
+    (function draw() {
+      filter?.draw(video);
+      frame = video.requestVideoFrameCallback(draw);
+    })();
+    return () => video.cancelVideoFrameCallback(frame);
   });
 
   const reasons: Record<string, string> = {
@@ -78,6 +88,9 @@
       look = payload;
     });
     listening.then(async () => (look ??= (await invoke<Look | null>("camera_look")) ?? undefined));
+
+    canvas.addEventListener("webglcontextlost", loseFilter);
+    canvas.addEventListener("webglcontextrestored", () => look && applyFilter(look.filter));
 
     start();
     return () => {

@@ -55,6 +55,8 @@ export function presetLut(name: string): Lut | undefined {
 }
 
 const MAX_SIZE = 64;
+/** Un LUT de 64 ocupa unos 7 MB de texto. */
+export const MAX_FILE_SIZE = 20_000_000;
 
 /** Lee un archivo `.cube`. Si no sirve, lanza el motivo para mostrarlo. */
 export function parseCube(text: string): Lut {
@@ -116,7 +118,7 @@ export function loadLut(): Lut | undefined {
     const saved = localStorage.getItem(STORAGE);
     if (!saved) return;
     const lut = unpackLut(Uint8Array.from(atob(saved), (c) => c.charCodeAt(0)));
-    return lut.data.length === lut.size ** 3 * 3 ? lut : undefined;
+    return lut.size && lut.data.length === lut.size ** 3 * 3 ? lut : undefined;
   } catch {
     return;
   }
