@@ -11,9 +11,12 @@ use crate::{
 
 const LABEL: &str = "bar";
 /// En unidades lógicas.
-const WIDTH: f64 = 520.0;
-const HEIGHT: f64 = 72.0;
-const MARGIN: f64 = 40.0;
+const WIDTH: f64 = 520.0 + 2.0 * GLOW;
+const HEIGHT: f64 = 72.0 + 2.0 * GLOW;
+/// Lugar para el brillo alrededor de la barra.
+const GLOW: f64 = 28.0;
+/// Entre el brillo y el borde de la pantalla.
+const MARGIN: f64 = 12.0;
 
 /// Hace que los cambios de ventanas vayan de a uno.
 #[derive(Default)]
@@ -116,7 +119,7 @@ mod tests {
     fn va_abajo_al_centro_y_nunca_empieza_fuera_de_la_pantalla() {
         assert_eq!(
             bottom_center((-1400.0, 25.0), (1400.0, 900.0)),
-            (-960.0, 813.0)
+            (-988.0, 785.0)
         );
         assert_eq!(bottom_center((10.0, 20.0), (300.0, 60.0)), (10.0, 20.0));
     }
