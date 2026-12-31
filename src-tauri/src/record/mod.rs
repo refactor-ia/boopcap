@@ -78,22 +78,46 @@ impl Source {
     }
 }
 
+/// Un micrófono, como lo identifica el sistema.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    id: String,
+    /// Puede repetirse. También sirve para nombrarlo cuando no está conectado.
+    name: String,
+}
+
 /// Qué sonidos se graban.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Audio {
     pub microphone: bool,
+    /// El micrófono elegido, o `None` para usar el del sistema.
+    device: Option<Device>,
     /// De una ventana, en Mac solo suena su app. En Windows suena todo.
     pub system: bool,
 }
 
 impl Audio {
-    fn tracks(self) -> usize {
+    /// Abre el micrófono elegido, o devuelve `None` si hay que usar el del sistema. Si no está
+    /// conectado falla: usar otro sin avisar arruinaría la grabación.
+    fn chosen<T>(&self, open: impl FnOnce(&str) -> Option<T>) -> Result<Option<T>, String> {
+        let Some(device) = self.device.as_ref().filter(|_| self.microphone) else {
+            return Ok(None);
+        };
+        open(&device.id).map(Some).ok_or_else(|| {
+            format!(
+                "No está conectado el micrófono «{}». Elegí otro o volvé a conectarlo.",
+                device.name
+            )
+        })
+    }
+
+    fn tracks(&self) -> usize {
         usize::from(self.microphone) + usize::from(self.system)
     }
 
     /// El micrófono va primero. El sistema ocupa la pista que queda.
     #[cfg(target_os = "macos")]
-    fn system_track(self) -> usize {
+    fn system_track(&self) -> usize {
         usize::from(self.microphone)
     }
 }
@@ -140,6 +164,12 @@ pub struct Progress {
     elapsed: u64,
 }
 
+/// No enciende nada ni pide permisos.
+#[tauri::command(async)]
+pub fn list_microphones() -> Result<Vec<Device>, String> {
+    platform::microphones()
+}
+
 #[tauri::command(async)]
 pub fn start_recording(
     app: AppHandle,
@@ -175,6 +205,8 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
+    // Va primero, para no pedir permisos ni mover la cámara si no se va a grabar.
+    audio.chosen(platform::find_microphone)?;
     ensure_permission()?;
     // Puede esperar a que la persona responda: va antes de tomar el turno, para no trabar la salida.
     if audio.microphone {
@@ -450,6 +482,7 @@ mod tests {
             Audio {
                 microphone: std::env::var("BOOPCAP_MIC").is_ok(),
                 system: std::env::var("BOOPCAP_SYSTEM").is_ok(),
+                device: None,
             },
             &path,
             Box::new(|reason| eprintln!("cortada: {reason}")),
@@ -465,6 +498,55 @@ mod tests {
         thread::sleep(Duration::from_secs(var("BOOPCAP_SECONDS").parse().unwrap()));
         assert!(session.stop().unwrap());
         assert!(fs::metadata(&path).unwrap().len() > 1000);
+    }
+
+    fn audio(json: &str) -> Audio {
+        serde_json::from_str(json).unwrap()
+    }
+
+    /// Como si solo estuviera conectado el micrófono «a».
+    fn connected(id: &str) -> Option<String> {
+        (id == "a").then(|| id.into())
+    }
+
+    #[test]
+    fn sin_elegir_microfono_se_usa_el_del_sistema() {
+        for json in [
+            r#"{"microphone":true,"system":true}"#,
+            r#"{"microphone":true,"system":true,"device":null}"#,
+        ] {
+            let audio = audio(json);
+            assert_eq!(audio.tracks(), 2);
+            assert_eq!(audio.chosen(connected), Ok(None));
+        }
+    }
+
+    #[test]
+    fn usa_el_microfono_elegido_si_esta_conectado() {
+        let audio =
+            audio(r#"{"microphone":true,"system":false,"device":{"id":"a","name":"Mesa"}}"#);
+        assert_eq!(audio.chosen(connected), Ok(Some("a".into())));
+    }
+
+    #[test]
+    fn avisa_si_el_microfono_elegido_no_esta_conectado() {
+        // Otro con el mismo nombre no lo reemplaza: cuenta el identificador.
+        let audio =
+            audio(r#"{"microphone":true,"system":false,"device":{"id":"b","name":"Mesa"}}"#);
+        assert_eq!(
+            audio.chosen(connected),
+            Err(
+                "No está conectado el micrófono «Mesa». Elegí otro o volvé a conectarlo."
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn con_el_microfono_apagado_no_importa_cual_se_eligio() {
+        let audio =
+            audio(r#"{"microphone":false,"system":true,"device":{"id":"b","name":"Mesa"}}"#);
+        assert_eq!(audio.chosen(connected), Ok(None));
     }
 
     #[test]

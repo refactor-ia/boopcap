@@ -21,3 +21,7 @@ Issue: refactor-ia/boopcap#49. Roadmap: #2. Mac y Windows.
 
 - L1 — Pedido: "tenemos que tener la posibilidad de elegir que mic usar, lo mismo la cámara por si tenemo smuchas."
 - L2 — Se guarda el identificador del sistema junto con el nombre, para poder decir cuál falta. En la página, como el resto de lo elegido para grabar. La cámara va aparte: la abre la página, y puede que no dé los nombres sin encenderla; eso se comprueba antes de escribirla.
+
+- T1, micrófono: la página guarda `{ id, name }` y lo manda en `Audio.device`. Va también el nombre, y no solo el identificador, porque el sistema no sabe nombrar un micrófono desconectado y el aviso tiene que decir cuál es.
+- T1: `Audio::chosen` decide qué micrófono usar. Se llama antes de pedir permisos y de crear el archivo, y otra vez al abrirlo, por si se desconectó en el medio.
+- T1, falta que lo pruebe una persona en Mac: que la lista no pida permisos, que muestre los micrófonos externos, grabar con uno elegido y desconectarlo con la ventana abierta. En Windows solo se comprobó que compila.
