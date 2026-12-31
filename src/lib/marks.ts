@@ -6,9 +6,11 @@ export const shapes = {
   line: "Línea",
   rect: "Rectángulo",
   ellipse: "Elipse",
-  highlight: "Resaltador",
+  block: "Resaltar un bloque",
+  highlight: "Resaltador a mano",
   pen: "Dibujo a mano",
   text: "Texto",
+  blur: "Difuminar",
 } as const;
 
 export type Shape = keyof typeof shapes;
@@ -17,9 +19,12 @@ export type Shape = keyof typeof shapes;
 export type Mark = {
   shape: Shape;
   color: string;
+  /** Posición en `weights`. En un difuminado es el nivel. */
   weight: number;
   points: Point[];
   text?: string;
+  /** Opacidad del relleno, de 0 a 100. */
+  fill?: number;
 };
 
 export const colors: Record<string, string> = {
@@ -33,20 +38,30 @@ export const colors: Record<string, string> = {
   "#111014": "Negro",
 };
 
-export const weights = ["Fino", "Medio", "Grueso"];
+export const weights = ["Muy fino", "Fino", "Medio", "Grueso", "Muy grueso"];
+export const levels = ["Suave", "Medio", "Fuerte", "Muy fuerte", "Tapar"];
+
+const STROKES = [1.2, 2.2, 3.8, 6.5, 10];
+const MARKERS = [12, 18, 26, 38, 54];
+const FONTS = [14, 18, 26, 38, 54];
+/** Lado de los bloques del difuminado, en píxeles. En el último nivel hay uno solo. */
+const CELLS = [8, 14, 22, 36, Infinity];
+const MARKER_OPACITY = 0.4;
 
 /** Lo que mide una unidad: así un trazo se ve igual en una captura chica y en una enorme. */
 export const unitOf = (width: number, height: number) => Math.max(width, height, 600) / 1000;
 
 const strokeOf = (mark: Mark, unit: number) =>
-  [3, 6, 10][mark.weight] * unit * (mark.shape === "highlight" ? 4 : 1);
+  (mark.shape === "highlight" ? MARKERS : STROKES)[mark.weight] * unit;
 
-export const fontSize = (weight: number, unit: number) => [18, 28, 44][weight] * unit;
+export const fontSize = (weight: number, unit: number) => FONTS[weight] * unit;
 export const LINE_HEIGHT = 1.25;
 const fontOf = (mark: Mark, unit: number) =>
   `500 ${fontSize(mark.weight, unit)}px Inter, system-ui, sans-serif`;
 
 const isPath = (shape: Shape) => shape === "highlight" || shape === "pen";
+export const isMarker = (shape: string) => shape === "highlight" || shape === "block";
+export const isFillable = (shape: string) => shape === "rect" || shape === "ellipse";
 
 /** Los trazos a mano guardan todo el recorrido; las demás formas, solo el principio y el final. */
 export function extend(mark: Mark, point: Point): Mark {
@@ -61,7 +76,147 @@ export const move = (mark: Mark, dx: number, dy: number): Mark => ({
   points: mark.points.map(({ x, y }) => ({ x: x + dx, y: y + dy })),
 });
 
-export function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: number) {
+/** Como apretando cada vez más: el trazo empieza fino y termina grueso. */
+const pressure = (t: number) => 0.45 + 0.95 * t;
+const THICKEST = pressure(1);
+
+function drawPressed(context: CanvasRenderingContext2D, path: Point[], stroke: number) {
+  const lengths = path.map((p, i) => (i ? Math.hypot(p.x - path[i - 1].x, p.y - path[i - 1].y) : 0));
+  const total = lengths.reduce((a, b) => a + b, 0) || 1;
+  let done = 0;
+  let before = (stroke * pressure(0)) / 2;
+  path.forEach((point, i) => {
+    done += lengths[i];
+    const radius = (stroke * pressure(done / total)) / 2;
+    // Cada tramo es una sola pieza que se ensancha, para que el borde quede liso.
+    if (lengths[i] > 0) {
+      const from = path[i - 1];
+      const nx = (from.y - point.y) / lengths[i];
+      const ny = (point.x - from.x) / lengths[i];
+      context.beginPath();
+      context.moveTo(from.x + nx * before, from.y + ny * before);
+      context.lineTo(point.x + nx * radius, point.y + ny * radius);
+      context.lineTo(point.x - nx * radius, point.y - ny * radius);
+      context.lineTo(from.x - nx * before, from.y - ny * before);
+      context.fill();
+    }
+    // Redondea las puntas y une los tramos.
+    context.beginPath();
+    context.arc(point.x, point.y, radius, 0, 2 * Math.PI);
+    context.fill();
+    before = radius;
+  });
+}
+
+function arc(center: Point, rx: number, ry: number, from: number, sweep: number, steps: number) {
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const angle = from + (sweep * i) / steps;
+    return { x: center.x + rx * Math.cos(angle), y: center.y + ry * Math.sin(angle) };
+  });
+}
+
+/** Contorno de un rectángulo o una elipse, en el orden en que se dibujaría a mano. */
+function outlineOf(mark: Mark, stroke: number): Point[] {
+  const { x, y, width, height } = boxOf(mark.points);
+  if (mark.shape === "ellipse") {
+    const center = { x: x + width / 2, y: y + height / 2 };
+    return arc(center, width / 2, height / 2, -0.6 * Math.PI, 2 * Math.PI, 72);
+  }
+  const r = Math.min(stroke * 1.5, width / 2, height / 2);
+  const corner = (cx: number, cy: number, turn: number) =>
+    arc({ x: cx, y: cy }, r, r, (turn * Math.PI) / 2, Math.PI / 2, 6);
+  const start = { x: x + r, y };
+  return [
+    start,
+    ...corner(x + width - r, y + r, 3),
+    ...corner(x + width - r, y + height - r, 0),
+    ...corner(x + r, y + height - r, 1),
+    ...corner(x + r, y + r, 2),
+    start,
+  ];
+}
+
+function drawArrow(context: CanvasRenderingContext2D, start: Point, end: Point, stroke: number) {
+  const length = Math.hypot(end.x - start.x, end.y - start.y);
+  const angle = Math.atan2(end.y - start.y, end.x - start.x);
+  const head = Math.min(stroke * 3 + length * 0.04 + 4 * Math.sqrt(stroke), length);
+  // De costado, con la cola en cero: después se gira y se lleva a su lugar.
+  const [tail, neck] = [stroke * 0.25, (stroke * THICKEST) / 2];
+  const wing = head * 0.52;
+  context.save();
+  context.translate(start.x, start.y);
+  context.rotate(angle);
+  context.beginPath();
+  context.moveTo(0, -tail);
+  context.lineTo(length - head * 0.82, -neck);
+  context.lineTo(length - head, -wing);
+  context.lineTo(length, 0);
+  context.lineTo(length - head, wing);
+  context.lineTo(length - head * 0.82, neck);
+  context.lineTo(0, tail);
+  context.closePath();
+  context.fill();
+  // Redondea las puntas.
+  context.lineWidth = Math.max(stroke * 0.5, 1);
+  context.stroke();
+  context.restore();
+}
+
+/**
+ * Reemplaza la zona por bloques promediados. No es un filtro que se pueda deshacer: lo que había
+ * no queda en la imagen.
+ */
+function drawBlur(
+  context: CanvasRenderingContext2D,
+  mark: Mark,
+  unit: number,
+  image: ImageBitmap,
+) {
+  const box = boxOf(mark.points);
+  // Hacia afuera y sin salir de la captura: no puede quedar un borde de píxeles sin tapar.
+  const x = Math.max(0, Math.floor(box.x));
+  const y = Math.max(0, Math.floor(box.y));
+  const width = Math.min(image.width, Math.ceil(box.x + box.width)) - x;
+  const height = Math.min(image.height, Math.ceil(box.y + box.height)) - y;
+  if (width <= 0 || height <= 0) return;
+  const cell = CELLS[mark.weight] * Math.max(1, unit / 2);
+  const columns = Math.max(1, Math.round(width / cell));
+  const rows = Math.max(1, Math.round(height / cell));
+
+  // De a mitades: achicar de un salto saltearía píxeles en vez de promediarlos.
+  let source: CanvasImageSource = image;
+  let [sx, sy, w, h] = [x, y, width, height];
+  do {
+    const [nextW, nextH] = [Math.max(columns, w >> 1), Math.max(rows, h >> 1)];
+    const smaller = document.createElement("canvas");
+    smaller.width = nextW;
+    smaller.height = nextH;
+    smaller.getContext("2d")!.drawImage(source, sx, sy, w, h, 0, 0, nextW, nextH);
+    [source, sx, sy, w, h] = [smaller, 0, 0, nextW, nextH];
+  } while (w > columns || h > rows);
+  // Opaco aunque la captura tenga transparencias en esa parte.
+  context.imageSmoothingEnabled = true;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(source, 0, 0, w, h, x, y, width, height);
+}
+
+/** Los difuminados van primero: si no, taparían otras marcas con la captura original. */
+export function drawMarks(
+  context: CanvasRenderingContext2D,
+  marks: Mark[],
+  unit: number,
+  image: ImageBitmap,
+  frame: Path2D,
+) {
+  context.save();
+  // Con las esquinas redondeadas, lo difuminado no asoma sobre el fondo.
+  context.clip(frame);
+  for (const mark of marks) if (mark.shape === "blur") drawBlur(context, mark, unit, image);
+  context.restore();
+  for (const mark of marks) drawMark(context, mark, unit);
+}
+
+function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: number) {
   const [start] = mark.points;
   const end = mark.points[mark.points.length - 1];
   const stroke = strokeOf(mark, unit);
@@ -69,42 +224,46 @@ export function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: nu
   context.strokeStyle = context.fillStyle = mark.color;
   context.lineWidth = stroke;
   context.lineCap = context.lineJoin = "round";
-  context.beginPath();
   switch (mark.shape) {
-    case "arrow": {
-      const length = Math.hypot(end.x - start.x, end.y - start.y);
-      const angle = Math.atan2(end.y - start.y, end.x - start.x);
-      const head = Math.min(stroke * 4, length);
-      const corner = (side: number) => ({
-        x: end.x - head * Math.cos(angle + side * 0.5),
-        y: end.y - head * Math.sin(angle + side * 0.5),
-      });
-      // La línea termina adentro de la punta, para que no asome del otro lado.
-      context.moveTo(start.x, start.y);
-      context.lineTo(end.x - head * 0.7 * Math.cos(angle), end.y - head * 0.7 * Math.sin(angle));
-      context.stroke();
-      const [left, right] = [corner(1), corner(-1)];
+    case "blur":
+      break;
+    case "arrow":
+      drawArrow(context, start, end, stroke);
+      break;
+    case "line":
+      drawPressed(context, [start, end], stroke);
+      break;
+    case "pen":
+      drawPressed(context, mark.points, stroke);
+      break;
+    case "rect":
+    case "ellipse": {
+      const outline = outlineOf(mark, stroke);
+      if (mark.fill) {
+        context.globalAlpha = mark.fill / 100;
+        context.beginPath();
+        for (const { x, y } of outline) context.lineTo(x, y);
+        context.fill();
+        context.globalAlpha = 1;
+      }
+      drawPressed(context, outline, stroke);
+      break;
+    }
+    case "block": {
+      const box = boxOf(mark.points);
+      context.globalAlpha = MARKER_OPACITY;
       context.beginPath();
-      context.moveTo(end.x, end.y);
-      context.lineTo(left.x, left.y);
-      context.lineTo(right.x, right.y);
-      context.closePath();
+      context.roundRect(box.x, box.y, box.width, box.height, Math.min(3 * unit, box.height / 4));
       context.fill();
       break;
     }
-    case "rect": {
-      const box = boxOf(mark.points);
-      context.roundRect(box.x, box.y, box.width, box.height, Math.min(stroke, box.width / 2));
+    case "highlight":
+      context.globalAlpha = MARKER_OPACITY;
+      context.beginPath();
+      for (const { x, y } of mark.points) context.lineTo(x, y);
       context.stroke();
       break;
-    }
-    case "ellipse": {
-      const { x, y, width, height } = boxOf(mark.points);
-      context.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, 2 * Math.PI);
-      context.stroke();
-      break;
-    }
-    case "text": {
+    case "text":
       context.font = fontOf(mark, unit);
       context.textBaseline = "top";
       (mark.text ?? "").split("\n").forEach((line, i) => {
@@ -112,13 +271,6 @@ export function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: nu
         const top = i * LINE_HEIGHT + (LINE_HEIGHT - 1) / 2;
         context.fillText(line, start.x, start.y + top * fontSize(mark.weight, unit));
       });
-      break;
-    }
-    default:
-      if (mark.shape === "highlight") context.globalAlpha = 0.4;
-      context.moveTo(start.x, start.y);
-      for (const { x, y } of mark.points) context.lineTo(x, y);
-      context.stroke();
   }
   context.restore();
 }
@@ -147,7 +299,8 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
     return { ...mark.points[0], width, height };
   }
   const box = boxOf(mark.points);
-  const margin = (strokeOf(mark, unit) / 2) * (mark.shape === "arrow" ? 3 : 1);
+  if (mark.shape === "block" || mark.shape === "blur") return box;
+  const margin = (strokeOf(mark, unit) / 2) * (mark.shape === "arrow" ? 4 : THICKEST);
   return {
     x: box.x - margin,
     y: box.y - margin,
@@ -170,8 +323,8 @@ export function touches(
   point: Point,
   unit: number,
 ): boolean {
-  const reach = strokeOf(mark, unit) / 2 + 8 * unit;
-  if (mark.shape === "text") {
+  const solid = ["text", "block", "blur"].includes(mark.shape) || !!mark.fill;
+  if (solid) {
     const box = bounds(context, mark, unit);
     return (
       point.x >= box.x &&
@@ -180,16 +333,7 @@ export function touches(
       point.y <= box.y + box.height
     );
   }
-  let path = mark.points;
-  if (mark.shape === "rect" || mark.shape === "ellipse") {
-    const { x, y, width, height } = boxOf(mark.points);
-    const at = (h: number, v: number) => ({ x: x + h * width, y: y + v * height });
-    path =
-      mark.shape === "rect"
-        ? [at(0, 0), at(1, 0), at(1, 1), at(0, 1), at(0, 0)]
-        : Array.from({ length: 49 }, (_, i) =>
-            at(0.5 + Math.cos((i * Math.PI) / 24) / 2, 0.5 + Math.sin((i * Math.PI) / 24) / 2),
-          );
-  }
+  const reach = strokeOf(mark, unit) / 2 + 8 * unit;
+  const path = isFillable(mark.shape) ? outlineOf(mark, strokeOf(mark, unit)) : mark.points;
   return path.some((p, i) => distance(point, path[Math.max(i - 1, 0)], p) <= reach);
 }

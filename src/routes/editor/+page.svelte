@@ -2,14 +2,26 @@
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
   import "../../app.css";
-  import { draw, fills, layout, loadBackdrop, ratios, saveBackdrop } from "$lib/backdrop";
+  import {
+    draw,
+    fills,
+    frameOf,
+    layout,
+    loadBackdrop,
+    paint,
+    ratios,
+    saveBackdrop,
+  } from "$lib/backdrop";
   import Icon, { type IconName } from "$lib/Icon.svelte";
   import {
     bounds,
     colors,
-    drawMark,
+    drawMarks,
     extend,
     fontSize,
+    isFillable,
+    isMarker,
+    levels,
     LINE_HEIGHT,
     move,
     shapes,
@@ -20,6 +32,7 @@
     type Point,
     type Shape,
   } from "$lib/marks";
+  import { wallpapers } from "$lib/wallpapers";
 
   let canvas = $state<HTMLCanvasElement>();
   // Capa aparte: dibujar no tiene que rehacer el fondo en cada movimiento.
@@ -34,7 +47,12 @@
   let tool = $state<"select" | Shape>("arrow");
   let ink = $state("#ff4d6d");
   let marker = $state("#ffe14d");
-  let weight = $state(1);
+  let weight = $state(2);
+  // Aparte: el nivel de difuminado no es un grosor. Empieza en uno que no se lee.
+  let level = $state(2);
+  let fill = $state(0);
+  // El relleno mientras se arrastra el control: recién al soltar es un paso para deshacer.
+  let filling = $state<number>();
 
   let marks = $state.raw<Mark[]>([]);
   // Lo que se está dibujando o moviendo: entra en `marks` al soltar.
@@ -55,9 +73,11 @@
   const current = $derived(
     writing ? writing.mark : selected === undefined ? undefined : marks[selected],
   );
-  const usesMarker = $derived((current?.shape ?? tool) === "highlight");
+  const shape = $derived(current?.shape ?? tool);
+  const usesMarker = $derived(isMarker(shape));
   const color = $derived(current?.color ?? (usesMarker ? marker : ink));
-  const shownWeight = $derived(current?.weight ?? weight);
+  const shownWeight = $derived(current?.weight ?? (shape === "blur" ? level : weight));
+  const shownFill = $derived(current?.fill ?? (current ? 0 : fill));
   const outline = $derived.by(() => {
     const mark = grabbed ? (draft ?? current) : current;
     return mark && layer && bounds(layer.getContext("2d")!, mark, unit);
@@ -90,15 +110,19 @@
   const replace = (index: number, mark: Mark) => marks.map((m, i) => (i === index ? mark : m));
 
   const matches = (mark: Mark, style: Partial<Mark>) =>
-    mark.color === (style.color ?? mark.color) && mark.weight === (style.weight ?? mark.weight);
+    mark.color === (style.color ?? mark.color) &&
+    mark.weight === (style.weight ?? mark.weight) &&
+    (mark.fill ?? 0) === (style.fill ?? mark.fill ?? 0);
 
   /** Cambia la marca elegida o el texto que se escribe, y lo que se usa para las próximas. */
-  function restyle(style: Partial<Pick<Mark, "color" | "weight">>) {
+  function restyle(style: Partial<Pick<Mark, "color" | "weight" | "fill">>) {
     if (writing) Object.assign(writing.mark, style);
     else if (selected !== undefined && !matches(marks[selected], style)) {
       change(replace(selected, { ...marks[selected], ...style }));
     }
-    if (style.weight !== undefined) weight = style.weight;
+    if (style.fill !== undefined) fill = style.fill;
+    if (style.weight !== undefined && shape === "blur") level = style.weight;
+    else if (style.weight !== undefined) weight = style.weight;
     if (style.color && usesMarker) marker = style.color;
     else if (style.color) ink = style.color;
   }
@@ -156,7 +180,13 @@
       return;
     }
     selected = undefined;
-    draft = { shape: tool, color: tool === "highlight" ? marker : ink, weight, points: [point] };
+    draft = {
+      shape: tool,
+      color: isMarker(tool) ? marker : ink,
+      weight: tool === "blur" ? level : weight,
+      points: [point],
+      fill: isFillable(tool) ? fill : undefined,
+    };
   }
 
   function drag(e: PointerEvent) {
@@ -214,6 +244,10 @@
   const swatch = (stops: string[]) =>
     `linear-gradient(135deg, ${stops[0]}, ${stops[stops.length - 1]})`;
 
+  const previews = Object.fromEntries(
+    Object.keys(wallpapers).map((name) => [name, paint(name, 120, 120).toDataURL()]),
+  );
+
   $effect(() => {
     if (!canvas || !image) return;
     draw(canvas, image, backdrop);
@@ -223,7 +257,7 @@
   });
 
   $effect(() => {
-    if (!layer || !place) return;
+    if (!layer || !place || !image) return;
     // Cambiar las medidas, aunque sean las mismas, reserva toda la memoria de nuevo.
     if (layer.width !== place.width) layer.width = place.width;
     if (layer.height !== place.height) layer.height = place.height;
@@ -231,11 +265,16 @@
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, place.width, place.height);
     context.translate(place.x, place.y);
-    marks.forEach((mark, i) => {
-      if (writing?.index === i) return;
-      drawMark(context, draft && grabbed && selected === i ? draft : mark, unit);
-    });
-    if (draft && !grabbed) drawMark(context, draft, unit);
+    const shown = marks
+      .map((mark, i) => {
+        if (selected !== i) return mark;
+        if (draft && grabbed) return draft;
+        return filling === undefined ? mark : { ...mark, fill: filling };
+      })
+      .filter((_, i) => writing?.index !== i);
+    if (draft && !grabbed) shown.push(draft);
+    const frame = frameOf(image.width, image.height, backdrop);
+    drawMarks(context, shown, unit, image, frame);
   });
 
   /** Lo que se guarda: el fondo con las marcas encima. */
@@ -247,7 +286,7 @@
     const context = merged.getContext("2d")!;
     context.drawImage(canvas!, 0, 0);
     context.translate(place!.x, place!.y);
-    for (const mark of marks) drawMark(context, mark, unit);
+    drawMarks(context, marks, unit, image!, frameOf(image!.width, image!.height, backdrop));
     return merged;
   }
 
@@ -329,6 +368,20 @@
   </button>
 {/snippet}
 
+{#snippet fillOption(value: string, label: string, background?: string)}
+  <label title={label}>
+    <input
+      type="radio"
+      name="fill"
+      {value}
+      aria-label={label}
+      bind:group={backdrop.fill}
+      tabindex="0"
+    />
+    <span class={{ none: value === "none" }} style:background></span>
+  </label>
+{/snippet}
+
 <!-- `tabindex`: para que Tab llegue también en macOS, igual que en la ventana principal. -->
 <main>
   <div class="work">
@@ -339,23 +392,25 @@
           {@render toolOption(value as Shape, label)}
         {/each}
       </div>
-      <div class="set" role="group" aria-label="Color">
-        {#each Object.entries(colors) as [value, label] (value)}
-          <button
-            class="color"
-            title={label}
-            aria-label={label}
-            aria-pressed={color === value}
-            onclick={() => restyle({ color: value })}
-            onmousedown={keepWriting}
-            tabindex="0"
-          >
-            <span style:background={value}></span>
-          </button>
-        {/each}
-      </div>
-      <div class="set" role="group" aria-label="Grosor">
-        {#each weights as label, value (label)}
+      {#if shape !== "blur"}
+        <div class="set" role="group" aria-label="Color">
+          {#each Object.entries(colors) as [value, label] (value)}
+            <button
+              class="color"
+              title={label}
+              aria-label={label}
+              aria-pressed={color === value}
+              onclick={() => restyle({ color: value })}
+              onmousedown={keepWriting}
+              tabindex="0"
+            >
+              <span style:background={value}></span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <div class="set" role="group" aria-label={shape === "blur" ? "Nivel de difuminado" : "Grosor"}>
+        {#each shape === "blur" ? levels : weights as label, value (value)}
           <button
             title={label}
             aria-label={label}
@@ -364,10 +419,34 @@
             onmousedown={keepWriting}
             tabindex="0"
           >
-            <span class="weight" style:height="{[2, 4, 7][value]}px"></span>
+            <span class="weight" style:height="{[1, 2, 4, 6, 9][value]}px"></span>
           </button>
         {/each}
       </div>
+      {#if shape === "blur"}
+        <p class="set level" role="status">
+          {levels[shownWeight]}{shownWeight < 2 ? ": puede llegar a leerse" : ""}
+        </p>
+      {/if}
+      {#if isFillable(shape)}
+        <label class="set fill">
+          Relleno
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            value={shownFill}
+            oninput={(e) => (filling = Number(e.currentTarget.value))}
+            onchange={(e) => {
+              filling = undefined;
+              restyle({ fill: Number(e.currentTarget.value) });
+            }}
+            tabindex="0"
+          />
+          <span>{filling ?? shownFill}%</span>
+        </label>
+      {/if}
       <div class="set">
         {@render action("undo", "Deshacer", undo, past.length === 0)}
         {@render action("redo", "Rehacer", redo, future.length === 0)}
@@ -418,20 +497,10 @@
     <h1>Fondo.</h1>
     <fieldset class="fills" disabled={saving} aria-label="Fondo">
       {#each Object.entries(fills) as [value, { label, stops }] (value)}
-        <label title={label}>
-          <input
-            type="radio"
-            name="fill"
-            {value}
-            aria-label={label}
-            bind:group={backdrop.fill}
-            tabindex="0"
-          />
-          <span
-            class={{ none: stops.length === 0 }}
-            style:background={stops.length ? swatch(stops) : null}
-          ></span>
-        </label>
+        {@render fillOption(value, label, stops.length ? swatch(stops) : undefined)}
+      {/each}
+      {#each Object.entries(wallpapers) as [value, { label }] (value)}
+        {@render fillOption(value, label, `url(${previews[value]}) center / cover`)}
       {/each}
     </fieldset>
     <fieldset class="details" disabled={saving || backdrop.fill === "none"}>
@@ -494,7 +563,7 @@
     background: var(--background-2);
   }
 
-  .set label,
+  .set > label,
   .set button {
     position: relative;
     display: grid;
@@ -511,7 +580,7 @@
     width: 26px;
   }
 
-  .set label:has(:checked),
+  .set > label:has(:checked),
   .set [aria-pressed="true"] {
     background: var(--background-3);
     box-shadow: inset 0 0 0 1px var(--video-accent);
@@ -523,6 +592,26 @@
     height: 14px;
     border: 1px solid var(--border);
     border-radius: 50%;
+  }
+
+  .fill,
+  .level {
+    align-items: center;
+    gap: 8px;
+    padding: 4px 12px;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  .fill input {
+    width: 90px;
+    margin: 0;
+    accent-color: var(--brand-500);
+  }
+
+  .fill span {
+    min-width: 4ch;
+    font-variant-numeric: tabular-nums;
   }
 
   .weight {
