@@ -1,0 +1,132 @@
+/* Solo lo importa la ventana principal: la cámara y la elección de zona necesitan fondo transparente. */
+@font-face {
+  font-family: Inter;
+  font-weight: 400;
+  src: url("/fonts/inter-regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: Inter;
+  font-weight: 500;
+  src: url("/fonts/inter-medium.woff2") format("woff2");
+}
+
+/* Colores del sistema de diseño de RefactorIA, tema oscuro. */
+:root {
+  --background: #0b0714;
+  --background-2: #17102a;
+  --background-3: #2c2144;
+  --brand-500: #7127ff;
+  --accent-spark: #ffb547;
+  --video-accent: #a77dff;
+  --video-signal-problem: #ff4d6d;
+  --text: #fff;
+  --text-2: rgb(255 255 255 / 60%);
+  --border: rgb(255 255 255 / 20%);
+  --font-primary: Inter, system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-small: 8px;
+  --radius-main: 16px;
+  --radius-round: 9999px;
+  --glow-sm: 0 0 0 1px rgb(113 39 255 / 40%), 0 8px 24px -10px rgb(113 39 255 / 60%);
+  --glow-press: 0 0 0 1px rgb(113 39 255 / 65%), 0 0 18px -2px rgb(113 39 255 / 55%);
+  --glow-md: 0 0 24px rgb(113 39 255 / 45%);
+  --hover: 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: dark;
+}
+
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 400 14px/1.5 var(--font-primary);
+}
+
+h1,
+h2,
+p,
+fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+h1,
+h2 {
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+
+p {
+  overflow-wrap: anywhere;
+}
+
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--text-2);
+  border-radius: var(--radius-small);
+  background: none;
+  color: var(--text);
+  font: 500 16px/1.2 var(--font-primary);
+  cursor: pointer;
+  transition: var(--hover);
+}
+
+button.primary {
+  border-color: var(--brand-500);
+  background: var(--brand-500);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible,
+label:has(:focus-visible) {
+  outline: 2px solid var(--text);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  button:enabled:hover {
+    border-color: var(--text);
+    background: var(--text);
+    color: var(--background);
+    transform: translateY(-2px);
+    box-shadow: var(--glow-sm);
+  }
+}
+
+button:enabled:active {
+  transform: scale(0.98);
+  box-shadow: var(--glow-press);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  button:enabled:hover,
+  button:enabled:active {
+    transform: none;
+  }
+}

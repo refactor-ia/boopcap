@@ -24,6 +24,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             capture::list_sources,
+            capture::thumbnail,
             capture::capture_monitor,
             capture::capture_window,
             camera::camera_visible,
