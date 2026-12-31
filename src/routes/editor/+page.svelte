@@ -498,7 +498,7 @@
     const saving = getCurrentWebviewWindow().listen("editor-save", async () => {
       await save();
       // Si falló, queda abierta con el error a la vista.
-      if (!unsaved) await invoke("close_editor");
+      await invoke("close_editor", { saved: !unsaved });
     });
     return () => saving.then((stop) => stop());
   });

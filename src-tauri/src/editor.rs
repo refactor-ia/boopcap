@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::{
         Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
 };
 
@@ -27,6 +27,10 @@ pub struct Editors {
     paths: Mutex<HashMap<String, PathBuf>>,
     /// Las ventanas con marcas que todavía no se guardaron.
     unsaved: Mutex<HashSet<String>>,
+    /// Hay una pregunta a la vista.
+    asking: AtomicBool,
+    /// Se pidió salir: cuando no quede nada pendiente, la app se cierra.
+    quitting: AtomicBool,
 }
 
 const SAVE: &str = "Guardar y cerrar";
@@ -73,6 +77,10 @@ pub fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
             WindowEvent::Destroyed => {
                 editors.paths.lock().unwrap().remove(&label);
                 editors.unsaved.lock().unwrap().remove(&label);
+                let app = editor.app_handle();
+                if editors.quitting.load(Ordering::Relaxed) && can_quit(app) {
+                    app.exit(0);
+                }
             }
             _ => {}
         }
@@ -82,6 +90,10 @@ pub fn open(app: &AppHandle, path: PathBuf) -> tauri::Result<()> {
 
 /// Con Escape, o si el diálogo se va sin elegir nada, se sigue editando.
 fn ask_to_save(window: &WebviewWindow) {
+    let editors = window.state::<Editors>();
+    if editors.asking.swap(true, Ordering::Relaxed) {
+        return;
+    }
     let editor = window.clone();
     window
         .dialog()
@@ -93,14 +105,18 @@ fn ask_to_save(window: &WebviewWindow) {
             DISCARD.into(),
             "Seguir editando".into(),
         ))
-        .show_with_result(move |answer| match answer {
-            MessageDialogResult::Custom(chosen) if chosen == SAVE => {
-                let _ = editor.emit_to(editor.label(), "editor-save", ());
+        .show_with_result(move |answer| {
+            let editors = editor.state::<Editors>();
+            editors.asking.store(false, Ordering::Relaxed);
+            match answer {
+                MessageDialogResult::Custom(chosen) if chosen == SAVE => {
+                    let _ = editor.emit_to(editor.label(), "editor-save", ());
+                }
+                MessageDialogResult::Custom(chosen) if chosen == DISCARD => {
+                    let _ = editor.destroy();
+                }
+                _ => editors.quitting.store(false, Ordering::Relaxed),
             }
-            MessageDialogResult::Custom(chosen) if chosen == DISCARD => {
-                let _ = editor.destroy();
-            }
-            _ => {}
         });
 }
 
@@ -130,9 +146,17 @@ pub fn editor_unsaved(window: WebviewWindow, editors: State<Editors>, unsaved: b
     }
 }
 
-/// Para cerrar después de guardar, sin volver a preguntar.
+/// La respuesta a «Guardar y cerrar». Si no se pudo guardar, sigue abierta y ya no se sale.
 #[tauri::command]
-pub fn close_editor(window: WebviewWindow) -> Result<(), String> {
+pub fn close_editor(
+    window: WebviewWindow,
+    editors: State<Editors>,
+    saved: bool,
+) -> Result<(), String> {
+    if !saved {
+        editors.quitting.store(false, Ordering::Relaxed);
+        return Ok(());
+    }
     window.destroy().map_err(|e| e.to_string())
 }
 

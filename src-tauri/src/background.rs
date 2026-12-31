@@ -2,14 +2,14 @@
 
 use std::{error::Error, thread};
 
-#[cfg(target_os = "macos")]
-use tauri::menu::MenuItemKind;
 use tauri::{
     App, AppHandle, Manager, Wry,
     menu::{MenuBuilder, MenuEvent, MenuItem, MenuItemBuilder},
     tray::{TrayIcon, TrayIconBuilder},
 };
 use tauri_plugin_global_shortcut::Builder;
+#[cfg(target_os = "macos")]
+use {objc2::MainThreadMarker, objc2_app_kit::NSApplication, std::sync::OnceLock};
 
 use crate::{
     capture::Captures,
@@ -36,7 +36,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     shortcuts::apply(app.handle());
 
     #[cfg(target_os = "macos")]
-    replace_quit(app)?;
+    if let Err(e) = ask_before_quit(app.handle()) {
+        // La app anda igual: al salir no preguntaría por lo que falta guardar.
+        eprintln!("No se pudo preguntar al salir: {e}");
+    }
 
     let pause = MenuItemBuilder::with_id("toggle_pause", PAUSE)
         .enabled(false)
@@ -64,17 +67,43 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// El «Salir» de siempre cierra la app sin avisarle: no se podría preguntar por lo que falta guardar.
+/// Cmd+Q, el menú del Dock y apagar la Mac no pasan por Tauri: sin esto cerrarían la app sin poder
+/// preguntar por lo que falta guardar.
 #[cfg(target_os = "macos")]
-fn replace_quit(app: &App) -> tauri::Result<()> {
-    let menu = app.menu().map(|menu| menu.items()).transpose()?;
-    if let Some(MenuItemKind::Submenu(first)) = menu.unwrap_or_default().first() {
-        // Es el último del menú de la app.
-        first.remove_at(first.items()?.len() - 1)?;
-        let quit = MenuItemBuilder::with_id("quit", "Salir de Boopcap");
-        first.append(&quit.accelerator("Cmd+Q").build(app)?)?;
+fn ask_before_quit(app: &AppHandle) -> Result<(), &'static str> {
+    use objc2::{
+        ffi::class_addMethod,
+        runtime::{AnyObject, Imp, Sel},
+        sel,
+    };
+
+    type ShouldTerminate = extern "C-unwind" fn(&AnyObject, Sel, &AnyObject) -> usize;
+    static APP: OnceLock<AppHandle> = OnceLock::new();
+
+    /// Los valores de `NSApplicationTerminateReply`: 1 deja salir y 0 no.
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &AnyObject) -> usize {
+        APP.get().is_none_or(editor::can_quit).into()
     }
-    Ok(())
+
+    let _ = APP.set(app.clone());
+    let main = MainThreadMarker::new().ok_or("no es el hilo principal")?;
+    let delegate = NSApplication::sharedApplication(main)
+        .delegate()
+        .ok_or("la app no tiene delegate")?;
+    let class: *const _ = AsRef::<AnyObject>::as_ref(&*delegate).class();
+    // SAFETY: la firma es la que documenta AppKit. Si el método ya existiera, no se reemplaza.
+    let added = unsafe {
+        class_addMethod(
+            class.cast_mut(),
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<ShouldTerminate, Imp>(should_terminate),
+            c"Q@:@".as_ptr(),
+        )
+    };
+    added
+        .as_bool()
+        .then_some(())
+        .ok_or("ya había una pregunta al salir")
 }
 
 /// Actualiza el ícono y el atajo. Corre en el hilo principal y lee el estado ahí, así dos cambios
