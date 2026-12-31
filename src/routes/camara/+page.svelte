@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import "../../tokens.css";
 
   let video: HTMLVideoElement;
   let error = $state("");
@@ -60,9 +61,9 @@
     height: 100vh;
     overflow: hidden;
     border-radius: 50%;
-    background: #222;
-    color: white;
-    font: 0.8rem system-ui, sans-serif;
+    background: var(--background-2);
+    color: var(--text);
+    font: 13px/1.4 var(--font-primary);
     text-align: center;
     cursor: grab;
     user-select: none;
