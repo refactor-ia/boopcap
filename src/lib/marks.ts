@@ -160,33 +160,83 @@ const headOf = (stroke: number, length: number) =>
   Math.min(stroke * 3 + length * 0.04 + 4 * Math.sqrt(stroke), length);
 const WING = 0.52;
 
-const lengthOf = ({ points }: Mark) => {
-  const [start, end] = [points[0], points[points.length - 1]];
-  return Math.hypot(end.x - start.x, end.y - start.y);
-};
+/** Puntos por tramo de una flecha curva. Par, para que haya uno justo en el medio. */
+const STEPS = 24;
 
-function drawArrow(context: CanvasRenderingContext2D, start: Point, end: Point, stroke: number) {
-  const length = Math.hypot(end.x - start.x, end.y - start.y);
-  const angle = Math.atan2(end.y - start.y, end.x - start.x);
-  const head = headOf(stroke, length);
-  // De costado, con la cola en cero: después se gira y se lleva a su lugar.
+/** Recorrido de una flecha: recto, o una curva suave que pasa por sus desvíos. */
+function routeOf({ points }: Mark): Point[] {
+  if (points.length < 3) return points;
+  // Con la raíz de la distancia, dos desvíos muy juntos no hacen un rulo.
+  const spans = points.slice(1).map((p, i) => {
+    return Math.max(Math.sqrt(Math.hypot(p.x - points[i].x, p.y - points[i].y)), 0.001);
+  });
+  const slopesOf = (axis: "x" | "y") => {
+    const steps = spans.map((span, i) => (points[i + 1][axis] - points[i][axis]) / span);
+    const inner = steps.slice(1).map((step, i) => {
+      return (steps[i] * spans[i + 1] + step * spans[i]) / (spans[i] + spans[i + 1]);
+    });
+    const last = steps.length - 1;
+    return [2 * steps[0] - inner[0], ...inner, 2 * steps[last] - inner[last - 1]];
+  };
+  const slopes = { x: slopesOf("x"), y: slopesOf("y") };
+  const at = (axis: "x" | "y", i: number, t: number) => {
+    const [from, to] = [points[i][axis], points[i + 1][axis]];
+    const [out, into] = [slopes[axis][i] * spans[i], slopes[axis][i + 1] * spans[i]];
+    const back = 1 - t;
+    return (
+      from * (1 + 2 * t) * back * back +
+      out * t * back * back +
+      to * t * t * (3 - 2 * t) -
+      into * t * t * back
+    );
+  };
+  const curve = spans.flatMap((_, i) =>
+    Array.from({ length: STEPS }, (_, j) => ({ x: at("x", i, j / STEPS), y: at("y", i, j / STEPS) })),
+  );
+  return [...curve, points[points.length - 1]];
+}
+
+/** La punta: cuánto mide, para dónde mira y qué parte del recorrido queda antes. */
+function headAt(route: Point[], stroke: number) {
+  const lengths = route.slice(1).map((p, i) => Math.hypot(p.x - route[i].x, p.y - route[i].y));
+  const head = headOf(stroke, lengths.reduce((a, b) => a + b, 0));
+  const tip = route[route.length - 1];
+  let left = head * NECK;
+  let i = lengths.length - 1;
+  while (i > 0 && lengths[i] < left) left -= lengths[i--];
+  const share = lengths[i] ? Math.min(left / lengths[i], 1) : 0;
+  const base = {
+    x: route[i + 1].x + (route[i].x - route[i + 1].x) * share,
+    y: route[i + 1].y + (route[i].y - route[i + 1].y) * share,
+  };
+  const angle = Math.atan2(tip.y - base.y, tip.x - base.x);
+  return { head, angle, body: [...route.slice(0, i + 1), base] };
+}
+
+/** Dónde se junta la punta con la línea, en partes de su largo. */
+const NECK = 0.82;
+
+function drawArrow(context: CanvasRenderingContext2D, route: Point[], stroke: number) {
+  const { head, angle, body } = headAt(route, stroke);
   const [tail, neck] = [stroke * 0.25, (stroke * THICKEST) / 2];
+  const border = Math.max(stroke * 0.5, 1);
+  const tip = route[route.length - 1];
   const wing = head * WING;
+  drawPressed(context, body, 1, (t) => 2 * (tail + (neck - tail) * t) + border);
   context.save();
-  context.translate(start.x, start.y);
+  // De costado, con la punta en cero: después se gira y se lleva a su lugar.
+  context.translate(tip.x, tip.y);
   context.rotate(angle);
   context.beginPath();
-  context.moveTo(0, -tail);
-  context.lineTo(length - head * 0.82, -neck);
-  context.lineTo(length - head, -wing);
-  context.lineTo(length, 0);
-  context.lineTo(length - head, wing);
-  context.lineTo(length - head * 0.82, neck);
-  context.lineTo(0, tail);
+  context.moveTo(-head * NECK, -neck);
+  context.lineTo(-head, -wing);
+  context.lineTo(0, 0);
+  context.lineTo(-head, wing);
+  context.lineTo(-head * NECK, neck);
   context.closePath();
   context.fill();
   // Redondea las puntas.
-  context.lineWidth = Math.max(stroke * 0.5, 1);
+  context.lineWidth = border;
   context.stroke();
   context.restore();
 }
@@ -293,7 +343,7 @@ function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: number) {
     case "blur":
       break;
     case "arrow":
-      drawArrow(context, start, end, stroke);
+      drawArrow(context, routeOf(mark), stroke);
       break;
     case "line":
       drawPressed(context, [start, end], stroke);
@@ -363,11 +413,11 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
     const height = lines.length * fontSize(mark.weight, unit) * LINE_HEIGHT;
     return { ...mark.points[0], width, height };
   }
-  const box = boxOf(mark.points);
+  const box = boxOf(mark.shape === "arrow" ? routeOf(mark) : mark.points);
   if (mark.shape === "block" || mark.shape === "blur") return box;
   const stroke = strokeOf(mark, unit);
   const margin =
-    mark.shape === "arrow" ? WING * headOf(stroke, lengthOf(mark)) : (stroke / 2) * THICKEST;
+    mark.shape === "arrow" ? WING * headAt(routeOf(mark), stroke).head : (stroke / 2) * THICKEST;
   return {
     x: box.x - margin,
     y: box.y - margin,
@@ -376,18 +426,32 @@ export function bounds(context: CanvasRenderingContext2D, mark: Mark, unit: numb
   };
 }
 
-/** Tirador: `x` e `y` dicen qué borde mueve, de -1 a 1. En una línea o flecha, `end` es la punta. */
-export type Handle = Point & { side: Point; end?: number };
+/**
+ * Tirador: `side` dice qué borde mueve, de -1 a 1. En una línea o flecha, `end` es el punto que
+ * mueve; con `bend`, ese punto todavía no existe y al tirar se agrega un desvío.
+ */
+export type Handle = Point & { side: Point; end?: number; bend?: boolean };
 
 /** Los del medio de cada lado solo entran si hay lugar: `room` es ese mínimo. */
 export function handlesOf(mark: Mark, room: number): Handle[] {
   if (mark.shape === "text") return [];
-  if (mark.shape === "arrow" || mark.shape === "line")
-    return [mark.points[0], mark.points[mark.points.length - 1]].map((point, end) => ({
-      ...point,
-      side: { x: 0, y: 0 },
-      end,
-    }));
+  if (mark.shape === "arrow" || mark.shape === "line") {
+    const side = { x: 0, y: 0 };
+    const ends: Handle[] = mark.points.map((point, end) => ({ ...point, side, end }));
+    if (mark.shape === "line") return ends;
+    // Uno en el medio de cada tramo, para curvarla.
+    const route = routeOf(mark);
+    const bends = mark.points.slice(1).flatMap((to, i): Handle[] => {
+      const from = mark.points[i];
+      if (Math.hypot(to.x - from.x, to.y - from.y) < room) return [];
+      const middle =
+        route.length > 2
+          ? route[i * STEPS + STEPS / 2]
+          : { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+      return [{ ...middle, side, end: i + 1, bend: true }];
+    });
+    return [...ends, ...bends];
+  }
   const box = boxOf(mark.points);
   const handles: Handle[] = [];
   for (const y of [-1, 0, 1])
@@ -400,11 +464,16 @@ export function handlesOf(mark: Mark, room: number): Handle[] {
   return handles;
 }
 
-/** La marca con ese tirador llevado a `to`. Un trazo a mano se estira entero. */
-export function stretch(mark: Mark, { side, end }: Handle, to: Point): Mark {
+/**
+ * La marca con ese tirador llevado a `to`. Un trazo a mano se estira entero. Un desvío a menos de
+ * `snap` de la línea recta se quita.
+ */
+export function stretch(mark: Mark, { side, end, bend }: Handle, to: Point, snap = 0): Mark {
   if (end !== undefined) {
-    const points = [mark.points[0], mark.points[mark.points.length - 1]];
-    points[end] = to;
+    const points = [...mark.points];
+    points.splice(end, bend ? 0 : 1, to);
+    const [before, after] = [points[end - 1], points[end + 1]];
+    if (before && after && distance(to, before, after) < snap) points.splice(end, 1);
     return { ...mark, points };
   }
   const box = boxOf(mark.points);
@@ -450,18 +519,16 @@ export function touches(
     );
   }
   const reach = strokeOf(mark, unit) / 2 + 8 * unit;
-  const path = isFillable(mark.shape) ? outlineOf(mark, strokeOf(mark, unit)) : mark.points;
+  let path = isFillable(mark.shape) ? outlineOf(mark, strokeOf(mark, unit)) : mark.points;
   if (mark.shape === "arrow") {
+    path = routeOf(mark);
     // La punta es más ancha que la línea.
-    const [start, end] = [mark.points[0], mark.points[mark.points.length - 1]];
-    const length = lengthOf(mark);
-    const head = headOf(strokeOf(mark, unit), length);
-    const along = length
-      ? ((point.x - start.x) * (end.x - start.x) + (point.y - start.y) * (end.y - start.y)) / length
-      : 0;
-    const back = length - along;
-    if (back >= 0 && back <= head && distance(point, start, end) <= Math.max(reach, back * WING))
-      return true;
+    const { head, angle } = headAt(path, strokeOf(mark, unit));
+    const tip = path[path.length - 1];
+    const [dx, dy] = [tip.x - point.x, tip.y - point.y];
+    const back = dx * Math.cos(angle) + dy * Math.sin(angle);
+    const aside = Math.abs(dy * Math.cos(angle) - dx * Math.sin(angle));
+    if (back >= 0 && back <= head && aside <= Math.max(reach, back * WING)) return true;
   }
   return path.some((p, i) => distance(point, path[Math.max(i - 1, 0)], p) <= reach);
 }
