@@ -6,7 +6,7 @@ Capturá, grabá y anotá tu pantalla. Open source, gratis y sin cuenta: todo qu
 
 **[Descargar para Mac](https://github.com/refactor-ia/boopcap/releases)** · macOS 14 o posterior, Apple Silicon e Intel
 
-> **Versión preliminar.** Es la primera que se publica, y se probó en una Mac con Apple Silicon. En una Mac con Intel todavía nadie la probó. En Windows compila y pasa los tests, pero tampoco se probó en una PC real, así que no hay descarga.
+> **Versión preliminar.** Es la primera que se publica, y se probó en una Mac con Apple Silicon. En una Mac con Intel todavía nadie la probó. En Windows compila y pasa los tests, pero tampoco se probó en una PC real: esa versión está en camino.
 
 ![La ventana de Boopcap, con las pantallas y ventanas para elegir](docs/ventana.png)
 
