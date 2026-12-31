@@ -34,6 +34,19 @@ use crate::{camera, zone::Rect};
 mod audio;
 pub use audio::{ensure_microphone, find_microphone, microphones};
 
+/// Las cámaras conectadas. Un iPhone figura como si fuera una incorporada.
+pub fn cameras() -> Result<Vec<Device>, String> {
+    // SAFETY: las constantes existen desde macOS 14, que es lo que pide la app.
+    unsafe {
+        let kinds = [
+            AVCaptureDeviceTypeBuiltInWideAngleCamera,
+            AVCaptureDeviceTypeExternal,
+            AVCaptureDeviceTypeDeskViewCamera,
+        ];
+        Ok(audio::devices(&kinds, AVMediaTypeVideo))
+    }
+}
+
 /// Si el sistema no contesta en este tiempo, se abandona en vez de colgar la app.
 const TIMEOUT: Duration = Duration::from_secs(10);
 

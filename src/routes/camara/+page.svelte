@@ -6,8 +6,12 @@
   import { colors, type Look } from "$lib/look";
   import { createFilter, presetLut, unpackLut, type Lut } from "$lib/lut";
 
+  type Device = { id: string; name: string };
+
   let video: HTMLVideoElement;
   let error = $state("");
+  // Se está abriendo la cámara elegida.
+  let searching = $state(false);
   let look = $state<Look>();
   let canvas: HTMLCanvasElement;
   let filter: ReturnType<typeof createFilter> | undefined;
@@ -63,23 +67,88 @@
 
   onMount(() => {
     let stream: MediaStream | undefined;
-    let closed = false;
-    const stop = () => stream?.getTracks().forEach((track) => track.stop());
+    // Cada cambio de cámara es otro intento: lo que llega de uno anterior se descarta.
+    let attempt = 0;
+    const stop = (opened = stream) => opened?.getTracks().forEach((track) => track.stop());
+
+    /** Sin `deviceId`, abre la del sistema. */
+    const open = (deviceId?: string) =>
+      navigator.mediaDevices.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          ...(deviceId && { deviceId: { exact: deviceId } }),
+        },
+      });
+
+    async function match(device: Device) {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      const cameras = all
+        .filter(({ kind }) => kind === "videoinput")
+        .map(({ deviceId, label }) => ({ deviceId, label }));
+      return invoke<string | null>("match_camera", { device, cameras });
+    }
+
+    async function find(device: Device, late: () => boolean) {
+      const known = await match(device);
+      if (known || late()) return known;
+      // El sistema puede no dar los nombres hasta que haya una cámara encendida. Se enciende la
+      // predeterminada solo para pedirlos, sin mostrarla.
+      const usual = await open();
+      try {
+        return late() ? null : await match(device);
+      } finally {
+        stop(usual);
+      }
+    }
 
     async function start() {
+      const current = ++attempt;
+      const late = () => current !== attempt;
+      let device: Device | null = null;
+      const fail = (reason: string) => {
+        error = reason;
+        if (device) invoke("camera_opened", { id: device.id, problem: reason });
+      };
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        });
-        if (closed) return stop();
+        device = await invoke<Device | null>("camera_device");
+        if (late()) return;
+        error = "";
+        searching = !!device;
+        let id: string | null = null;
+        if (device) {
+          // La anterior sigue encendida mientras tanto: así el sistema ya da los nombres.
+          id = await find(device, late);
+          if (late()) return;
+          if (!id) throw `El sistema no dejó encontrar la cámara «${device.name}». Elegí otra.`;
+        }
+        stop();
+        const opened = await open(id ?? undefined);
+        if (late()) return stop(opened);
+        stream = opened;
         for (const track of stream.getTracks()) {
-          track.onended = () => (error = "Se desconectó la cámara.");
+          track.onended = () => {
+            if (late()) return;
+            fail(
+              device
+                ? `Se desconectó la cámara «${device.name}». Elegí otra, o conectala y volvé a encenderla.`
+                : "Se desconectó la cámara.",
+            );
+          };
         }
         video.srcObject = stream;
+        searching = false;
         await video.play();
+        // Pudo desconectarse justo antes: no hay que tapar ese aviso.
+        if (device && !late() && !error) invoke("camera_opened", { id: device.id, problem: null });
       } catch (e) {
+        if (late()) return;
+        stop();
+        searching = false;
+        if (typeof e === "string") return fail(e);
         const { name, message } = e as Error;
-        error = reasons[name] ?? `No se pudo usar la cámara: ${message}`;
+        const reason = reasons[name] ?? `No se pudo usar la cámara: ${message}`;
+        fail(device ? `Al abrir la cámara «${device.name}»: ${reason}` : reason);
       }
     }
 
@@ -92,10 +161,12 @@
     canvas.addEventListener("webglcontextlost", loseFilter);
     canvas.addEventListener("webglcontextrestored", () => look && applyFilter(look.filter));
 
-    start();
+    const switching = getCurrentWebviewWindow().listen("camera-device", () => start());
+    switching.then(() => start());
     return () => {
       listening.then((unlisten) => unlisten());
-      closed = true;
+      switching.then((unlisten) => unlisten());
+      attempt++;
       stop();
     };
   });
@@ -109,9 +180,13 @@
 >
   <div class="picture">
     <!-- svelte-ignore a11y_media_has_caption: es la cámara en vivo, sin sonido -->
-    <video bind:this={video} muted playsinline hidden={!!error}></video>
-    <canvas bind:this={canvas} hidden={!filtered || !!error}></canvas>
-    {#if error}<p role="alert">{error}</p>{/if}
+    <video bind:this={video} muted playsinline hidden={!!error || searching}></video>
+    <canvas bind:this={canvas} hidden={!filtered || !!error || searching}></canvas>
+    {#if error}
+      <p role="alert">{error}</p>
+    {:else if searching}
+      <p role="status">Buscando la cámara elegida…</p>
+    {/if}
   </div>
 </main>
 

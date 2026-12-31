@@ -15,7 +15,7 @@ use tauri::{
 
 use crate::{
     background::MAIN,
-    record::{Recorder, Source},
+    record::{self, Device, Recorder, Source},
     zone::Rect,
 };
 
@@ -116,6 +116,160 @@ pub struct CurrentLook(Mutex<Option<Look>>);
 #[derive(Default)]
 pub struct CurrentLut(Mutex<Vec<u8>>);
 
+/// La cámara elegida y cómo le fue a la página al abrirla.
+#[derive(Clone, Default)]
+struct Chosen {
+    /// `None` para usar la del sistema.
+    device: Option<Device>,
+    /// `None` mientras se abre. Con la del sistema no se usa.
+    opened: Option<Result<(), String>>,
+}
+
+#[derive(Default)]
+pub struct CurrentCamera(Mutex<Chosen>);
+
+/// Una cámara, como la ve la página.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebCamera {
+    device_id: String,
+    /// Vacío si el sistema todavía no da los nombres.
+    label: String,
+}
+
+impl WebCamera {
+    /// Windows puede agregar el código del dispositivo: «Cámara (046d:0825)».
+    fn is_named(&self, name: &str) -> bool {
+        let hex = |part: &str| part.len() == 4 && part.bytes().all(|b| b.is_ascii_hexdigit());
+        self.label.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix(" (")
+                    .and_then(|rest| rest.strip_suffix(')')?.split_once(':'))
+                    .is_some_and(|(vendor, product)| hex(vendor) && hex(product))
+        })
+    }
+}
+
+impl Chosen {
+    /// Falla si la elegida no se ve: se grabaría un aviso en lugar de la cámara.
+    fn ready(&self, list: impl FnOnce() -> Result<Vec<Device>, String>) -> Result<(), String> {
+        let Some(device) = &self.device else {
+            return Ok(());
+        };
+        ensure_connected(device, &list()?)?;
+        self.opened.clone().unwrap_or_else(|| {
+            Err(format!(
+                "La cámara «{}» todavía se está abriendo. Probá de nuevo en un momento.",
+                device.name
+            ))
+        })
+    }
+}
+
+fn ensure_connected(device: &Device, connected: &[Device]) -> Result<(), String> {
+    if connected.iter().any(|other| other.id == device.id) {
+        return Ok(());
+    }
+    Err(format!(
+        "No está conectada la cámara «{}». Elegí otra, o conectala y volvé a encenderla.",
+        device.name
+    ))
+}
+
+/// La página usa otros identificadores que el sistema: solo coinciden los nombres. Devuelve `None`
+/// si la página todavía no los sabe.
+fn web_id(
+    device: &Device,
+    connected: &[Device],
+    cameras: &[WebCamera],
+) -> Result<Option<String>, String> {
+    let name = &device.name;
+    let ambiguous = || {
+        Err(format!(
+            "Hay más de una cámara «{name}» y no se puede saber cuál es. Desconectá la otra o \
+             elegí una distinta."
+        ))
+    };
+    ensure_connected(device, connected)?;
+    if connected.iter().filter(|other| other.name == *name).count() > 1 {
+        return ambiguous();
+    }
+    if cameras.iter().all(|camera| camera.label.is_empty()) {
+        return Ok(None);
+    }
+    let found: Vec<_> = cameras.iter().filter(|c| c.is_named(name)).collect();
+    match found[..] {
+        [camera] => Ok(Some(camera.device_id.clone())),
+        [] => Err(format!(
+            "La cámara «{name}» está conectada, pero Boopcap no puede usarla. Elegí otra."
+        )),
+        _ => ambiguous(),
+    }
+}
+
+/// No enciende nada ni pide permisos.
+#[tauri::command(async)]
+pub fn list_cameras() -> Result<Vec<Device>, String> {
+    record::cameras()
+}
+
+#[tauri::command]
+pub fn camera_device(current: State<CurrentCamera>) -> Option<Device> {
+    current.0.lock().unwrap().device.clone()
+}
+
+/// Cambia la cámara que está abierta. No es async para que dos cambios seguidos no se crucen.
+#[tauri::command]
+pub fn set_camera_device(app: AppHandle, device: Option<Device>) -> Result<(), String> {
+    choose(&app, device);
+    app.emit_to(LABEL, "camera-device", ())
+        .map_err(|e| format!("No se pudo cambiar la cámara: {e}"))
+}
+
+fn choose(app: &AppHandle, device: Option<Device>) {
+    *app.state::<CurrentCamera>().0.lock().unwrap() = Chosen {
+        device,
+        opened: None,
+    };
+}
+
+/// Busca la cámara elegida entre las que ve la página.
+#[tauri::command(async)]
+pub fn match_camera(device: Device, cameras: Vec<WebCamera>) -> Result<Option<String>, String> {
+    web_id(&device, &record::cameras()?, &cameras)
+}
+
+/// La página avisa cómo le fue con la cámara elegida.
+#[tauri::command]
+pub fn camera_opened(
+    app: AppHandle,
+    current: State<CurrentCamera>,
+    id: String,
+    problem: Option<String>,
+) {
+    {
+        let mut chosen = current.0.lock().unwrap();
+        // Mientras se abría se pudo elegir otra.
+        if chosen.device.as_ref().is_none_or(|device| device.id != id) {
+            return;
+        }
+        chosen.opened = Some(problem.clone().map_or(Ok(()), Err));
+    }
+    if let Some(problem) = problem {
+        let _ = app.emit_to(MAIN, "camera-problem", problem);
+    }
+}
+
+/// Si la burbuja está abierta con una cámara elegida, comprueba que se vea.
+pub fn ensure_ready(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(LABEL).is_none() {
+        return Ok(());
+    }
+    let chosen = app.state::<CurrentCamera>().0.lock().unwrap().clone();
+    chosen.ready(record::cameras)
+}
+
 #[tauri::command(async)]
 pub fn set_camera_lut(current: State<CurrentLut>, request: Request) -> Result<(), String> {
     match request.body() {
@@ -145,10 +299,16 @@ pub fn camera_visible(app: AppHandle) -> bool {
 
 /// Es async porque crear una ventana desde un comando común traba la app en Windows.
 #[tauri::command(async)]
-pub fn show_camera(app: AppHandle, visible: bool, look: Look) -> Result<(), String> {
+pub fn show_camera(
+    app: AppHandle,
+    visible: bool,
+    look: Look,
+    device: Option<Device>,
+) -> Result<(), String> {
     *app.state::<CurrentLook>().0.lock().unwrap() = Some(look);
     match (app.get_webview_window(LABEL), visible) {
         (None, true) => {
+            choose(&app, device);
             open(&app, look).map_err(|e| format!("No se pudo mostrar la cámara: {e}"))?;
             #[cfg(target_os = "macos")]
             app.state::<Recorder>()
@@ -432,6 +592,103 @@ pub fn stay_visible(window: &tauri::WebviewWindow) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(id: &str, name: &str) -> Device {
+        Device {
+            id: id.into(),
+            name: name.into(),
+        }
+    }
+
+    fn web(cameras: &[(&str, &str)]) -> Vec<WebCamera> {
+        cameras
+            .iter()
+            .map(|&(device_id, label)| WebCamera {
+                device_id: device_id.into(),
+                label: label.into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn encuentra_la_camara_elegida_por_el_nombre() {
+        let (desk, wall) = (device("1", "Mesa"), device("2", "Pared"));
+        let connected = [wall, desk.clone()];
+        let cameras = web(&[("w", "Pared"), ("d", "Mesa")]);
+        assert_eq!(web_id(&desk, &connected, &cameras), Ok(Some("d".into())));
+    }
+
+    #[test]
+    fn encuentra_la_camara_aunque_windows_agregue_el_codigo() {
+        let desk = device("1", "Mesa");
+        let find = |label| web_id(&desk, std::slice::from_ref(&desk), &web(&[("d", label)]));
+        assert_eq!(find("Mesa (046d:08E5)"), Ok(Some("d".into())));
+        for other in ["Mesa (atrás)", "Mesa 2", "Mesa (046d:08e5) 2", "La Mesa"] {
+            assert!(find(other).is_err(), "{other}");
+        }
+    }
+
+    #[test]
+    fn sin_nombres_no_adivina_la_camara() {
+        let desk = device("1", "Mesa");
+        let connected = [desk.clone()];
+        assert_eq!(web_id(&desk, &connected, &web(&[("", "")])), Ok(None));
+        assert_eq!(web_id(&desk, &connected, &[]), Ok(None));
+    }
+
+    #[test]
+    fn avisa_si_la_camara_elegida_no_esta() {
+        let desk = device("1", "Mesa");
+        let missing = "No está conectada la cámara «Mesa». Elegí otra, o conectala y volvé a \
+                       encenderla.";
+        // Otra con el mismo nombre no la reemplaza: cuenta el identificador del sistema.
+        let same_name = [device("2", "Mesa")];
+        let cameras = web(&[("d", "Mesa")]);
+        assert_eq!(web_id(&desk, &same_name, &cameras), Err(missing.into()));
+        // Sin nombres también: no hay que encender nada para saberlo.
+        assert_eq!(web_id(&desk, &[], &[]), Err(missing.into()));
+        // Conectada, pero la página no la ve.
+        let unseen = web_id(&desk, std::slice::from_ref(&desk), &web(&[("w", "Pared")]));
+        assert!(unseen.unwrap_err().contains("«Mesa»"));
+    }
+
+    #[test]
+    fn no_elige_entre_dos_camaras_con_el_mismo_nombre() {
+        let desk = device("1", "Mesa");
+        let ambiguous = "Hay más de una cámara «Mesa» y no se puede saber cuál es. Desconectá la \
+                         otra o elegí una distinta.";
+        let twins = [desk.clone(), device("2", "Mesa")];
+        // Aunque la página vea una sola, puede ser la otra. Y se sabe sin pedir los nombres.
+        for cameras in [web(&[("d", "Mesa")]), web(&[("", "")])] {
+            assert_eq!(web_id(&desk, &twins, &cameras), Err(ambiguous.into()));
+        }
+        let cameras = web(&[("a", "Mesa (046d:0825)"), ("b", "Mesa (046d:0826)")]);
+        let seen_twice = web_id(&desk, std::slice::from_ref(&desk), &cameras);
+        assert_eq!(seen_twice, Err(ambiguous.into()));
+    }
+
+    #[test]
+    fn sin_elegir_camara_no_se_comprueba_nada() {
+        let ready = Chosen::default().ready(|| panic!("no hace falta la lista"));
+        assert_eq!(ready, Ok(()));
+    }
+
+    #[test]
+    fn no_se_graba_si_la_camara_elegida_no_se_ve() {
+        let ready = |opened, connected: &[Device]| {
+            let device = Some(device("1", "Mesa"));
+            Chosen { device, opened }.ready(|| Ok(connected.to_vec()))
+        };
+        let desk = [device("1", "Mesa")];
+        assert_eq!(ready(Some(Ok(())), &desk), Ok(()));
+        assert_eq!(ready(Some(Err("falló".into())), &desk), Err("falló".into()));
+        let missing = ready(Some(Ok(())), &[]).unwrap_err();
+        assert!(missing.starts_with("No está conectada la cámara «Mesa»."));
+        assert_eq!(
+            ready(None, &desk),
+            Err("La cámara «Mesa» todavía se está abriendo. Probá de nuevo en un momento.".into())
+        );
+    }
 
     fn area(x: f64, y: f64, width: f64, height: f64) -> Area {
         Area {
