@@ -50,6 +50,16 @@ impl Captures {
     }
 }
 
+/// La última captura guardada, para abrirla en el editor.
+#[derive(Default)]
+pub struct LastCapture(Mutex<Option<PathBuf>>);
+
+impl LastCapture {
+    pub fn get(&self) -> Option<PathBuf> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
 #[derive(Serialize)]
 pub struct Source {
     id: u32,
@@ -216,7 +226,9 @@ pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
         .picture_dir()
         .map(|pictures| pictures.join("Boopcap"))
         .map_err(|e| format!("no se encontró la carpeta de imágenes: {e}"));
-    store_in(dir, image, |image| copy(image).is_ok())
+    let saved = store_in(dir, image, |image| copy(image).is_ok())?;
+    *app.state::<LastCapture>().0.lock().unwrap() = Some(saved.path.clone());
+    Ok(saved)
 }
 
 fn store_in(

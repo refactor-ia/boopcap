@@ -1,0 +1,24 @@
+# editor — Editor de capturas
+
+Issue: refactor-ia/boopcap#29. Roadmap: #2. Diseño: el de `odd/tasks/interfaz.md`.
+
+## Specs
+
+- S1 — Una captura se puede abrir en un editor: con un botón "Editar" en el aviso, o siempre, con un interruptor en Capturar que Boopcap recuerda. Vale también para las capturas del atajo y del ícono. Capturar sigue copiando y guardando la original como hasta ahora.
+- S2 — Fondos: sin fondo, degradados y colores lisos; margen, esquinas redondeadas, sombra y proporción (la de la captura, 16:9, 1:1 y 9:16). Boopcap recuerda lo último usado.
+- S3 — "Copiar y guardar" copia el resultado y lo guarda como un archivo nuevo. La original no se toca.
+- S4 — "hacerle notas, agregar formas, flechas, highlight como con un marcador fluo, escrituras": flecha, línea, rectángulo, elipse, resaltador, texto y dibujo a mano, con color y grosor. Se pueden mover, borrar, deshacer y rehacer.
+- S5 — Guardado: "definir donde se guarda" y "una serie de parametors que el usuario pueda personalizar ... ejemplo nombreapp, dia, hora, etc etc".
+- S6 — Se usa con teclado, con foco visible y contraste AA. En Windows compila y pasa los tests en CI; la prueba en una PC real queda afuera.
+
+## Tasks
+
+- [ ] T1 — S1, S2, S3, S6: abrir la captura, fondos y guardar
+- [ ] T2 — S4, S6: anotaciones
+- [ ] T3 — S5, S6: preferencias de guardado
+
+## Log
+
+- L1 — Pedido: "Yo seguiría con los fondos y te sumo algo mas. posibilidad de aplicar LUT's a la camara? no se que tan complejo es eso? Después a la captura de imagenes automáticamente la copia al portapapeles eso esta bueno y la guarda pero .... no tengo un config para definir donde se guarda ni como. Para esto capaz esta bueno tener una serie de parametors que el usuario pueda personalizar ... ejemplo nombreapp, dia, hora, etc etc. Además me gustaría, si es posible, la posibilidad de abrir la imagen en un editor para hacerle notas, agregar formas, flechas, highlight como con un marcador fluo, escrituras, etc. Uso mucho los recortes que hago conk shottr hasta pague la licencia y me resulta muy útil esto. Yo arrancaría cokn lo de los fondos".
+- L2 — Fondos y anotaciones van en el mismo editor. Cada captura abre su propia ventana: abrir otra no pierde lo que se estaba editando. Orden: fondos, anotaciones, guardado. Los LUT de la cámara y el auto zoom van después, en su propio trabajo.
+- L3 — La imagen se compone en un `canvas` de la página, a tamaño real. Rust recibe el PNG terminado y usa el mismo camino que una captura para copiar y guardar.

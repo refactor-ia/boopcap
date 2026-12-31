@@ -23,6 +23,9 @@
   let mode = $state<"capture" | "record">("record");
   let picked = $state<string>();
   let message = $state("");
+  // El aviso es de una captura, que se puede abrir en el editor.
+  let captured = $state(false);
+  let openEditor = $state(localStorage.getItem("open-editor") === "true");
   let error = $state("");
   // Aparte, para que un fallo al renovar la lista no tape el resultado de una grabación.
   let listError = $state("");
@@ -65,6 +68,7 @@
     busy = true;
     error = "";
     message = "";
+    captured = false;
     try {
       await action();
     } catch (e) {
@@ -153,17 +157,32 @@
   function refreshByHand() {
     error = "";
     message = "";
+    captured = false;
     refresh();
+  }
+
+  /** Sin aviso, se canceló la selección de zona. */
+  async function showCapture(notice: string | null) {
+    message = notice ?? "";
+    captured = !!notice;
+    if (captured && openEditor) await invoke("edit_last_capture");
+  }
+
+  async function editCapture() {
+    try {
+      await invoke("edit_last_capture");
+    } catch (e) {
+      error = String(e);
+    }
   }
 
   async function confirm() {
     if (mode === "capture") {
-      // Sin aviso, se canceló la selección de zona.
       await run(async () => {
         const saved = source
           ? await invoke<string>(`capture_${source.type}`, { id: source.id })
           : await invoke<string | null>("capture_zone");
-        message = saved ?? "";
+        await showCapture(saved);
       });
     } else {
       await run(async () => {
@@ -243,7 +262,7 @@
       listen<{ Ok: string | null } | { Err: string }>("zone-result", async ({ payload }) => {
         await run(async () => {
           if ("Err" in payload) throw payload.Err;
-          message = payload.Ok ?? "";
+          await showCapture(payload.Ok);
         });
         if (!document.hidden) autoRefresh();
       }),
@@ -253,6 +272,7 @@
         recorded = undefined;
         stopping = false;
         message = "Ok" in payload ? payload.Ok : "";
+        captured = false;
         error = "Err" in payload ? payload.Err : "";
         if (!document.hidden) autoRefresh();
       }),
@@ -318,7 +338,14 @@
       {#if error}<p class="notice error">{error}</p>{/if}
       {#if listError}<p class="notice error">{listError}</p>{/if}
     </div>
-    <div role="status">{#if message}<p class="notice">{message}</p>{/if}</div>
+    <div role="status">
+      {#if message}
+        <div class="notice">
+          <p>{message}</p>
+          {#if captured}<button onclick={editCapture} tabindex="0">Editar</button>{/if}
+        </div>
+      {/if}
+    </div>
   </div>
 
   <div class="middle">
@@ -364,7 +391,19 @@
           {/if}
         </div>
       {:else}
-        <p class="muted">La captura se copia al portapapeles y se guarda en Imágenes.</p>
+        <div>
+          <label class="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              bind:checked={openEditor}
+              onchange={() => localStorage.setItem("open-editor", String(openEditor))}
+              tabindex="0"
+            />
+            {@render switchFace("edit", "Abrir en el editor")}
+          </label>
+          <p class="muted help">La captura se copia al portapapeles y se guarda en Imágenes.</p>
+        </div>
       {/if}
     </div>
 
@@ -497,6 +536,13 @@
     border: 1px solid var(--border);
     border-radius: var(--radius-small);
     background: var(--background-2);
+  }
+
+  div.notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
   }
 
   .notice.error {
