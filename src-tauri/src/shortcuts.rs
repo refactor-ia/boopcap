@@ -266,7 +266,12 @@ pub fn listen_shortcuts(app: AppHandle, state: State<Shortcuts>, active: bool) {
 
 /// Con `keys` vacío lo desactiva; sin `keys`, vuelve al de siempre.
 #[tauri::command(async)]
-pub fn set_shortcut(app: AppHandle, id: String, keys: Option<String>) -> Result<(), String> {
+pub fn set_shortcut(
+    app: AppHandle,
+    state: State<Shortcuts>,
+    id: String,
+    keys: Option<String>,
+) -> Result<(), String> {
     let action = ACTIONS
         .iter()
         .find(|action| action.id == id)
@@ -286,6 +291,7 @@ pub fn set_shortcut(app: AppHandle, id: String, keys: Option<String>) -> Result<
         register(&app, action, &next)
             .map_err(|_| "Esa combinación no está disponible: puede que la use otra app.")?;
         let _ = app.global_shortcut().unregister(parsed);
+        state.failed.lock().unwrap().remove(action.id);
     }
     let _ = app.global_shortcut().unregister(before.as_str());
     let saved = settings::set_shortcut(&app, action.id, keys);

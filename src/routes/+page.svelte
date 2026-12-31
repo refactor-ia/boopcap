@@ -256,6 +256,8 @@
 
   /** Lo que se pidió con un atajo global. La ventana puede estar oculta. */
   async function runShortcut(action: string, source: ["monitor" | "window", number] | null) {
+    // Uno viejo no tiene que traer la ventana al frente.
+    error = "";
     if (action === "camera") {
       camera = !camera;
       await toggleCamera();

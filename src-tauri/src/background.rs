@@ -28,7 +28,7 @@ struct Tray {
 
 pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     settings::load(app.handle());
-    // Sin atajos, Boopcap funciona igual: Preferencias y la página principal lo avisan.
+    // Si una combinación está ocupada, Boopcap funciona igual y Preferencias lo avisa.
     app.handle().plugin(Builder::new().build())?;
     shortcuts::apply(app.handle());
 
