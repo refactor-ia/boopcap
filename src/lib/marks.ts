@@ -80,15 +80,22 @@ export const move = (mark: Mark, dx: number, dy: number): Mark => ({
 /** Como apretando cada vez más: el trazo empieza fino y termina grueso. */
 const pressure = (t: number) => 0.45 + 0.95 * t;
 const THICKEST = pressure(1);
+/** En una forma cerrada engrosa y vuelve a afinar: el final tiene el ancho del principio. */
+const closedPressure = (t: number) => pressure((1 - Math.cos(2 * Math.PI * t)) / 2);
 
-function drawPressed(context: CanvasRenderingContext2D, path: Point[], stroke: number) {
+function drawPressed(
+  context: CanvasRenderingContext2D,
+  path: Point[],
+  stroke: number,
+  width = pressure,
+) {
   const lengths = path.map((p, i) => (i ? Math.hypot(p.x - path[i - 1].x, p.y - path[i - 1].y) : 0));
   const total = lengths.reduce((a, b) => a + b, 0) || 1;
   let done = 0;
-  let before = (stroke * pressure(0)) / 2;
+  let before = (stroke * width(0)) / 2;
   path.forEach((point, i) => {
     done += lengths[i];
-    const radius = (stroke * pressure(done / total)) / 2;
+    const radius = (stroke * width(done / total)) / 2;
     // Cada tramo es una sola pieza que se ensancha, para que el borde quede liso.
     if (lengths[i] > 0) {
       const from = path[i - 1];
@@ -127,7 +134,7 @@ function outlineOf(mark: Mark, stroke: number): Point[] {
   const corner = (cx: number, cy: number, turn: number) =>
     arc({ x: cx, y: cy }, r, r, (turn * Math.PI) / 2, Math.PI / 2, 6);
   const start = { x: x + r, y };
-  return [
+  const path = [
     start,
     ...corner(x + width - r, y + r, 3),
     ...corner(x + width - r, y + height - r, 0),
@@ -135,6 +142,17 @@ function outlineOf(mark: Mark, stroke: number): Point[] {
     ...corner(x + r, y + r, 2),
     start,
   ];
+  // Los lados van en tramos, para que el grosor cambie de a poco también en el medio.
+  return path.flatMap((point, i) => {
+    if (i === 0) return [point];
+    const from = path[i - 1];
+    const share = Math.hypot(point.x - from.x, point.y - from.y) / (width + height || 1);
+    const pieces = Math.max(1, Math.ceil(share * 40));
+    return Array.from({ length: pieces }, (_, j) => ({
+      x: from.x + ((point.x - from.x) * (j + 1)) / pieces,
+      y: from.y + ((point.y - from.y) * (j + 1)) / pieces,
+    }));
+  });
 }
 
 function drawArrow(context: CanvasRenderingContext2D, start: Point, end: Point, stroke: number) {
@@ -283,7 +301,7 @@ function drawMark(context: CanvasRenderingContext2D, mark: Mark, unit: number) {
         context.fill();
         context.globalAlpha = 1;
       }
-      drawPressed(context, outline, stroke);
+      drawPressed(context, outline, stroke, closedPressure);
       break;
     }
     case "block": {
