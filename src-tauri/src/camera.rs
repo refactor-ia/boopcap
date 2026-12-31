@@ -9,6 +9,7 @@ use tauri::LogicalPosition;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    ipc::{InvokeBody, Request, Response},
     webview::{PermissionKind, PermissionResponse},
 };
 
@@ -32,6 +33,7 @@ pub struct Look {
     size: Size,
     halo: Halo,
     color: Color,
+    filter: Filter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +70,20 @@ enum Color {
     White,
 }
 
+/// Filtro de color. Lo aplica la página de la cámara.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Filter {
+    None,
+    Warm,
+    Cool,
+    Film,
+    Vintage,
+    Vivid,
+    Mono,
+    Custom,
+}
+
 impl Look {
     /// Medidas de la ventana, en unidades lógicas.
     fn window_size(self) -> (f64, f64) {
@@ -95,6 +111,32 @@ impl Look {
 /// Lo último que pidió la página principal. La cámara lo lee al abrirse.
 #[derive(Default)]
 pub struct CurrentLook(Mutex<Option<Look>>);
+
+/// El filtro propio de la persona: el tamaño por canal y tres bytes por color.
+#[derive(Default)]
+pub struct CurrentLut(Mutex<Vec<u8>>);
+
+#[tauri::command(async)]
+pub fn set_camera_lut(current: State<CurrentLut>, request: Request) -> Result<(), String> {
+    match request.body() {
+        InvokeBody::Raw(lut) if is_lut(lut) => {
+            *current.0.lock().unwrap() = lut.clone();
+            Ok(())
+        }
+        _ => Err("Ese filtro no sirve.".into()),
+    }
+}
+
+fn is_lut(lut: &[u8]) -> bool {
+    lut.split_first().is_some_and(|(&size, colors)| {
+        (2..=64).contains(&size) && colors.len() == usize::from(size).pow(3) * 3
+    })
+}
+
+#[tauri::command(async)]
+pub fn camera_lut(current: State<CurrentLut>) -> Response {
+    Response::new(current.0.lock().unwrap().clone())
+}
 
 #[tauri::command]
 pub fn camera_visible(app: AppHandle) -> bool {
@@ -425,6 +467,7 @@ mod tests {
             size,
             halo,
             color: Color::Violet,
+            filter: Filter::None,
         }
     }
 
@@ -460,13 +503,26 @@ mod tests {
     }
 
     #[test]
+    fn solo_acepta_un_filtro_completo() {
+        let lut = |size: u8, colors: usize| [vec![size], vec![0; colors]].concat();
+        assert!(is_lut(&lut(2, 24)));
+        assert!(is_lut(&lut(64, 64 * 64 * 64 * 3)));
+        for wrong in [vec![], lut(0, 0), lut(1, 3), lut(2, 23), lut(2, 25)] {
+            assert!(!is_lut(&wrong));
+        }
+        assert!(!is_lut(&lut(65, 65 * 65 * 65 * 3)));
+    }
+
+    #[test]
     fn entiende_lo_que_manda_la_pagina() {
-        let json = r#"{"shape":"tall","size":"large","halo":"glow","color":"amber"}"#;
+        let json =
+            r#"{"shape":"tall","size":"large","halo":"glow","color":"amber","filter":"film"}"#;
         let expected = Look {
             shape: Shape::Tall,
             size: Size::Large,
             halo: Halo::Glow,
             color: Color::Amber,
+            filter: Filter::Film,
         };
         assert_eq!(serde_json::from_str::<Look>(json).unwrap(), expected);
     }
