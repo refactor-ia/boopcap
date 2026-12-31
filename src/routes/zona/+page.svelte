@@ -112,11 +112,13 @@
     background: rgb(0 0 0 / 50%);
   }
 
-  /* La sombra oscurece todo lo que queda fuera de la selección. */
+  /* La línea oscura separa el borde de un fondo claro; la otra sombra oscurece lo que queda afuera. */
   .selection {
     position: absolute;
     outline: 2px solid var(--video-accent);
-    box-shadow: 0 0 0 200vmax rgb(0 0 0 / 50%);
+    box-shadow:
+      0 0 0 4px var(--background),
+      0 0 0 200vmax rgb(0 0 0 / 50%);
   }
 
   /* No está en la captura: la imagen se tomó antes de mostrar esta capa. */
