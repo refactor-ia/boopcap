@@ -248,9 +248,20 @@ fn clean(name: &str) -> String {
     let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
     if name.is_empty() {
         "Boopcap".into()
+    } else if is_reserved(name) {
+        format!("_{name}")
     } else {
         name.into()
     }
+}
+
+/// Nombres que Windows toma como dispositivos, aunque lleven extensión.
+fn is_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_lowercase();
+    let port = stem.strip_prefix("com").or(stem.strip_prefix("lpt"));
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
+        || port.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
 }
 
 #[cfg(test)]
@@ -290,6 +301,11 @@ mod tests {
         for empty in ["", "   ", "...", "{título}"] {
             assert_eq!(named(empty, "", ""), "Boopcap");
         }
+        for reserved in ["con", "AUX", "Com1", "nul.txt"] {
+            assert_eq!(named("{app}", reserved, ""), format!("_{reserved}"));
+        }
+        assert_eq!(named("{app}", "Console", ""), "Console");
+        assert_eq!(named("{app}", "com10", ""), "com10");
         let long = named("{título}", "", &"ñ".repeat(500));
         assert_eq!(long, "ñ".repeat(100));
     }

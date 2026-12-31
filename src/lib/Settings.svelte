@@ -76,11 +76,13 @@
 </script>
 
 <dialog bind:this={dialog} aria-labelledby="settings-title">
-  <header>
-    <h2 id="settings-title">Preferencias.</h2>
-    <button onclick={() => dialog.close()} tabindex="0">Listo</button>
-  </header>
-  <div class="alert" role="alert">{#if error}<p class="error">{error}</p>{/if}</div>
+  <div>
+    <header>
+      <h2 id="settings-title">Preferencias.</h2>
+      <button onclick={() => dialog.close()} tabindex="0">Listo</button>
+    </header>
+    <div role="alert">{#if error}<p class="error">{error}</p>{/if}</div>
+  </div>
 
   <section aria-labelledby="settings-folders">
     <h3 id="settings-folders">Dónde se guarda</h3>
@@ -162,11 +164,6 @@
 
   dialog::backdrop {
     background: rgb(0 0 0 / 60%);
-  }
-
-  /* Vacío no ocupa lugar, pero sigue ahí para que se anuncie lo que aparezca. */
-  .alert {
-    display: contents;
   }
 
   header,
@@ -281,6 +278,7 @@
   }
 
   .error {
+    margin-top: 12px;
     color: var(--video-signal-problem);
   }
 </style>
