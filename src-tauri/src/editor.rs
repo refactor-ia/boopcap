@@ -73,11 +73,22 @@ pub fn editor_image(window: WebviewWindow, editors: State<Editors>) -> Result<Re
 
 /// Copia y guarda el resultado como una captura más: la original no se toca.
 #[tauri::command(async)]
-pub fn save_edited(app: AppHandle, request: Request) -> Result<String, String> {
+pub fn save_edited(
+    app: AppHandle,
+    window: WebviewWindow,
+    editors: State<Editors>,
+    request: Request,
+) -> Result<String, String> {
     let InvokeBody::Raw(png) = request.body() else {
         return Err("No llegó la imagen.".into());
     };
-    finish(store(&app, &decode(png)?), Ok(()))
+    let original = editors.paths.lock().unwrap().get(window.label()).cloned();
+    let original = original.unwrap_or_default();
+    let name = original.file_stem().unwrap_or_default().to_string_lossy();
+    finish(
+        store(&app, &decode(png)?, &format!("{name} editada")),
+        Ok(()),
+    )
 }
 
 fn decode(png: &[u8]) -> Result<RgbaImage, String> {

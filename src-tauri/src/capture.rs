@@ -17,7 +17,11 @@ use xcap::{
     image::{ImageFormat, RgbaImage, imageops},
 };
 
-use crate::{background::show_main, record};
+use crate::{
+    background::show_main,
+    record,
+    settings::{self, Kind, Subject},
+};
 
 /// Tiempo para que el sistema termine de ocultar la ventana de Boopcap.
 pub const HIDE_DELAY: Duration = Duration::from_millis(300);
@@ -133,7 +137,7 @@ pub async fn thumbnail(
     spawn_blocking(move || {
         let image = match source {
             record::Source::Monitor { id } => monitor_image(id),
-            record::Source::Window { id } => window_image(id),
+            record::Source::Window { id } => window_image(id).map(|(image, _)| image),
             record::Source::Zone { .. } => Err("Una zona no tiene miniatura.".into()),
         }?;
         thumbnail_png(&image).map(Response::new)
@@ -178,7 +182,7 @@ pub fn capture_monitor(
     let image = monitor_image(id);
     // La ventana vuelve aunque la captura haya fallado.
     let shown = webview.show().and_then(|()| webview.set_focus());
-    finish(store_capture(&app, &image?), shown)
+    finish(store_capture(&app, &image?, &Subject::screen()), shown)
 }
 
 #[tauri::command(async)]
@@ -189,8 +193,8 @@ pub fn capture_window(
 ) -> Result<String, String> {
     let _turn = captures.start().ok_or(BUSY)?;
     ensure_permission()?;
-    let image = window_image(id)?;
-    let saved = store_capture(&app, &image);
+    let (image, subject) = window_image(id)?;
+    let saved = store_capture(&app, &image, &subject);
     // Si la cerraron mientras tanto, la ventana vuelve para mostrar el aviso.
     let shown = if needs_notice(&saved) {
         show_main(&app)
@@ -200,14 +204,16 @@ pub fn capture_window(
     finish(saved, shown)
 }
 
-fn window_image(id: u32) -> Result<RgbaImage, String> {
-    Window::all()
+fn window_image(id: u32) -> Result<(RgbaImage, Subject), String> {
+    let window = Window::all()
         .map_err(|e| e.to_string())?
         .into_iter()
         .find(|w| w.id().is_ok_and(|w| w == id))
-        .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?
+        .ok_or("Esa ventana ya no está abierta. Actualizá la lista.")?;
+    let image = window
         .capture_image()
-        .map_err(|e| format!("No se pudo capturar la ventana: {e}"))
+        .map_err(|e| format!("No se pudo capturar la ventana: {e}"))?;
+    Ok((image, Subject::window(&window)))
 }
 
 fn monitor_image(id: u32) -> Result<RgbaImage, String> {
@@ -221,31 +227,29 @@ fn monitor_image(id: u32) -> Result<RgbaImage, String> {
 }
 
 /// Guarda una captura nueva y la deja lista para editar.
-pub fn store_capture(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
-    let saved = store(app, image)?;
+pub fn store_capture(
+    app: &AppHandle,
+    image: &RgbaImage,
+    subject: &Subject,
+) -> Result<Saved, String> {
+    let saved = store(app, image, &settings::file_name(app, subject))?;
     *app.state::<LastCapture>().0.lock().unwrap() = Some(saved.path.clone());
     Ok(saved)
 }
 
-pub fn store(app: &AppHandle, image: &RgbaImage) -> Result<Saved, String> {
-    let dir = app
-        .path()
-        .picture_dir()
-        .map(|pictures| pictures.join("Boopcap"))
-        .map_err(|e| format!("no se encontró la carpeta de imágenes: {e}"));
-    store_in(dir, image, |image| copy(image).is_ok())
+pub fn store(app: &AppHandle, image: &RgbaImage, name: &str) -> Result<Saved, String> {
+    let dir = settings::folder(app, Kind::Image);
+    store_in(dir, name, image, |image| copy(image).is_ok())
 }
 
 fn store_in(
     dir: Result<PathBuf, String>,
+    name: &str,
     image: &RgbaImage,
     copy: impl FnOnce(&RgbaImage) -> bool,
 ) -> Result<Saved, String> {
-    let name = chrono::Local::now()
-        .format("Boopcap %Y-%m-%d %H.%M.%S")
-        .to_string();
     let path =
-        dir.and_then(|dir| save_png(&dir, &name, image, write_file).map_err(|e| e.to_string()));
+        dir.and_then(|dir| save_png(&dir, name, image, write_file).map_err(|e| e.to_string()));
     // Se copia aunque no se haya podido guardar. Con una imagen vacía, arboard puede cerrar la app.
     let copied = !is_empty(image) && copy(image);
     match path {
@@ -490,7 +494,7 @@ mod tests {
             ),
         ] {
             let mut received = None;
-            let saved = store_in(Err("sin carpeta".into()), &image, |image| {
+            let saved = store_in(Err("sin carpeta".into()), "a", &image, |image| {
                 received = Some(image.clone());
                 copied
             });
@@ -507,9 +511,12 @@ mod tests {
 
     #[test]
     fn una_imagen_vacia_no_llega_al_portapapeles() {
-        let saved = store_in(Err("sin carpeta".into()), &RgbaImage::new(0, 0), |_| {
-            panic!("no se tiene que copiar")
-        });
+        let saved = store_in(
+            Err("sin carpeta".into()),
+            "a",
+            &RgbaImage::new(0, 0),
+            |_| panic!("no se tiene que copiar"),
+        );
         assert!(saved.is_err());
     }
 

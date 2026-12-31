@@ -16,6 +16,7 @@ use crate::{
     background::{self, MAIN},
     bar, camera,
     capture::ensure_permission,
+    settings::{self, Kind, Subject},
     zone::{self, Rect},
 };
 
@@ -53,9 +54,22 @@ pub enum Source {
     },
 }
 
-#[cfg(target_os = "macos")]
 impl Source {
+    fn subject(self) -> Subject {
+        match self {
+            Source::Monitor { .. } => Subject::screen(),
+            Source::Zone { .. } => Subject::zone(),
+            Source::Window { id } => xcap::Window::all()
+                .unwrap_or_default()
+                .iter()
+                .find(|w| w.id().is_ok_and(|w| w == id))
+                .map(Subject::window)
+                .unwrap_or_default(),
+        }
+    }
+
     /// La pantalla que se graba, entera o en parte.
+    #[cfg(target_os = "macos")]
     fn display(self) -> Option<u32> {
         match self {
             Source::Monitor { id } | Source::Zone { monitor: id, .. } => Some(id),
@@ -176,14 +190,9 @@ fn start(app: &AppHandle, recorder: &Recorder, source: Source, audio: Audio) -> 
     if recorder.is_recording() {
         return Err(BUSY.into());
     }
-    let dir = app
-        .path()
-        .video_dir()
-        .map_err(|e| format!("No se encontró la carpeta de videos: {e}"))?
-        .join("Boopcap");
-    let name = chrono::Local::now()
-        .format("Boopcap %Y-%m-%d %H.%M.%S")
-        .to_string();
+    let dir = settings::folder(app, Kind::Video)
+        .map_err(|e| format!("No se pudo empezar a grabar: {e}."))?;
+    let name = settings::file_name(app, &source.subject());
     let path = reserve(&dir, &name).map_err(|e| format!("No se pudo crear el video: {e}"))?;
     let interrupted: OnInterrupted = {
         let app = app.clone();

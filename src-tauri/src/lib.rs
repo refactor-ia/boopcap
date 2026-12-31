@@ -4,6 +4,7 @@ mod camera;
 mod capture;
 mod editor;
 mod record;
+mod settings;
 mod zone;
 
 use tauri::WindowEvent;
@@ -11,6 +12,8 @@ use tauri::WindowEvent;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(settings::Current::default())
         .manage(capture::Captures::default())
         .manage(capture::LastCapture::default())
         .manage(editor::Editors::default())
@@ -34,6 +37,13 @@ pub fn run() {
             capture::thumbnail,
             capture::capture_monitor,
             capture::capture_window,
+            settings::settings,
+            settings::current_folder,
+            settings::choose_folder,
+            settings::reset_folder,
+            settings::set_file_name,
+            settings::set_bar_color,
+            settings::preview_file_name,
             editor::edit_last_capture,
             editor::editor_image,
             editor::save_edited,
