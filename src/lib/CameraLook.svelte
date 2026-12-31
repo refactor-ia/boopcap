@@ -10,8 +10,8 @@
 
   function pickFilter(filter: string) {
     error = "";
-    // Sin un archivo elegido no hay nada que aplicar todavía.
-    if (filter === "custom" && !hasLut) file.click();
+    // En Mac un menú no puede abrir el selector de archivos: hace falta un clic en un botón.
+    if (filter === "custom" && !hasLut) error = "Primero cargá un archivo .cube con el botón.";
     else pick("filter", filter);
   }
 
@@ -107,9 +107,9 @@
         <option {value}>{label}</option>
       {/each}
     </select>
-    {#if hasLut}
-      <button onclick={() => file.click()} tabindex="0" title="Elegir otro archivo .cube">Cambiar</button>
-    {/if}
+    <button onclick={() => file.click()} tabindex="0" title="Elegir un archivo .cube">
+      {hasLut ? "Cambiar LUT" : "Cargar LUT"}
+    </button>
     <input bind:this={file} type="file" accept=".cube" hidden onchange={readLut} />
   </div>
   <div role="alert">{#if error}<p class="error">{error}</p>{/if}</div>
@@ -157,7 +157,7 @@
   }
 
   .filter {
-    display: flex;
+    display: grid;
     gap: 8px;
   }
 
